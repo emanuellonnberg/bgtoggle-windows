@@ -49,9 +49,22 @@ public static class RecipeScanner
         foreach (var (id, info) in hits)
         {
             var r = recipes.First(x => x.Id == id);
-            result.Add(new RecipeMatch(r, info.path ?? r.DefaultLaunchPath, info.count));
+            result.Add(new RecipeMatch(r, ChooseLaunchPath(r, info.path, File.Exists), info.count));
         }
         result.Sort((a, b) => string.Compare(a.Recipe.DisplayName, b.Recipe.DisplayName, StringComparison.OrdinalIgnoreCase));
         return result;
+    }
+
+    /// <summary>
+    /// The first matching process may be a helper (lghub_agent) rather than
+    /// the app's entry point (lghub_system_tray), so trust the recipe's
+    /// launch path when it exists here; the detected path covers installs
+    /// in non-standard locations.
+    /// </summary>
+    internal static string? ChooseLaunchPath(Recipe recipe, string? detectedPath, Func<string, bool> fileExists)
+    {
+        if (!string.IsNullOrWhiteSpace(recipe.DefaultLaunchPath) && fileExists(recipe.DefaultLaunchPath))
+            return recipe.DefaultLaunchPath;
+        return detectedPath ?? recipe.DefaultLaunchPath;
     }
 }

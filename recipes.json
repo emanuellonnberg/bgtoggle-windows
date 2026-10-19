@@ -216,12 +216,13 @@
     {
       "id": "logitech-ghub",
       "displayName": "Logitech G HUB",
-      "processNames": ["lghub", "lghub_agent", "lghub_updater"],
-      "defaultLaunchPath": "%LOCALAPPDATA%\\LGHUB\\lghub.exe",
+      "processNames": ["lghub", "lghub_agent", "lghub_updater", "lghub_system_tray"],
+      "defaultLaunchPath": "%PROGRAMFILES%\\LGHUB\\system_tray\\lghub_system_tray.exe",
+      "defaultLaunchArgs": "--minimized",
       "shutdown": "stopServiceThenKill",
       "serviceNames": ["LGHUBUpdaterService"],
       "requiresAdmin": true,
-      "notes": "Multi-process with updater service watchdog."
+      "notes": "lghub_system_tray is the watchdog: it relaunches lghub_agent and restarts the updater service within seconds, so it must be stopped too. Older installs lived in %LOCALAPPDATA%\\LGHUB."
     },
     {
       "id": "corsair-icue",
