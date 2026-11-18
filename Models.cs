@@ -49,7 +49,8 @@ public record Profile(
     string Name,
     HashSet<string> AppIds,
     string? Hotkey = null,
-    bool AllApps = false
+    bool AllApps = false,
+    bool ToggleHotkey = false
 )
 {
     public bool Includes(string appId) => AllApps || AppIds.Contains(appId);
@@ -77,7 +78,8 @@ public record Config(
     int LargeDiffConfirmThreshold = 5,
     bool ConfirmLargeDiffs = true,
     List<Trigger>? Triggers = null,
-    bool CheckForUpdates = true
+    bool CheckForUpdates = true,
+    string? UndoHotkey = null
 );
 
 public static class AppResolver

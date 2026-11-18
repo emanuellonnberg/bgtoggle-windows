@@ -9,15 +9,22 @@ public sealed class ProfileUndoTracker
         string appliedProfile,
         bool wasUndo)
     {
-        ProfileName = wasUndo
-            ? null
-            : previousProfile is not null &&
-              !string.Equals(
-                  previousProfile,
-                  appliedProfile,
-                  StringComparison.OrdinalIgnoreCase)
-                ? previousProfile
-                : null;
+        if (wasUndo)
+        {
+            Clear();
+            return;
+        }
+
+        if (previousProfile is null ||
+            string.Equals(
+                previousProfile,
+                appliedProfile,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ProfileName = previousProfile;
     }
 
     public void Clear() => ProfileName = null;

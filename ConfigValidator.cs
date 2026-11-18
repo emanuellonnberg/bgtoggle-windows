@@ -46,6 +46,26 @@ public static class ConfigValidator
         var knownProfiles = profileNames
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hotkeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var profile in config.Profiles ?? new())
+        {
+            if (string.IsNullOrWhiteSpace(profile.Hotkey)) continue;
+            if (hotkeys.TryGetValue(profile.Hotkey, out var owner))
+                issues.Add(new(
+                    "ERROR",
+                    $"Hotkey '{profile.Hotkey}' is assigned to both '{owner}' and '{profile.Name}'."));
+            else
+                hotkeys[profile.Hotkey] = profile.Name;
+        }
+        if (!string.IsNullOrWhiteSpace(config.UndoHotkey))
+        {
+            if (hotkeys.TryGetValue(config.UndoHotkey, out var owner))
+                issues.Add(new(
+                    "ERROR",
+                    $"Undo hotkey '{config.UndoHotkey}' is already assigned to '{owner}'."));
+            else
+                hotkeys[config.UndoHotkey] = "Undo";
+        }
 
         foreach (var profile in config.Profiles ?? new())
         {

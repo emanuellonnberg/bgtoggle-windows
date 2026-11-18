@@ -28,7 +28,9 @@
   "profiles": [
     {
       "name": "All off",
-      "appIds": []
+      "appIds": [],
+      "hotkey": "Ctrl+Alt+0",
+      "toggleHotkey": true
     },
     {
       "name": "Working",
@@ -43,5 +45,6 @@
       "appIds": []
     }
   ],
-  "activeProfile": null
+  "activeProfile": null,
+  "undoHotkey": "Ctrl+Alt+Back"
 }

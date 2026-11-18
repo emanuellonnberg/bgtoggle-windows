@@ -5,6 +5,24 @@ namespace BgToggle.Tests;
 public class ConfigValidatorTests
 {
     [Fact]
+    public void Validate_DuplicateProfileAndUndoHotkeys_AreReported()
+    {
+        var config = new Config(
+            Apps: new(),
+            Profiles: new()
+            {
+                new("Working", new HashSet<string>(), "Ctrl+Alt+1"),
+                new("Gaming", new HashSet<string>(), "CTRL+ALT+1")
+            },
+            UndoHotkey: "ctrl+alt+1");
+
+        var issues = ConfigValidator.Validate(config);
+
+        Assert.Contains(issues, i => i.Message.Contains("assigned to both"));
+        Assert.Contains(issues, i => i.Message.Contains("Undo hotkey"));
+    }
+
+    [Fact]
     public void ReplaceAppReferences_UpdatesProfileMemberships()
     {
         var config = new Config(

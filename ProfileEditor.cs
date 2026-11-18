@@ -15,6 +15,8 @@ public class ProfileEditor : Form
     private readonly ListBox _profileList;
     private readonly CheckedListBox _appList;
     private readonly TextBox _hotkeyBox;
+    private readonly TextBox _undoHotkeyBox;
+    private readonly ComboBox _hotkeyModeCombo;
     private readonly CheckBox _allAppsCheck;
     private readonly Button _newBtn, _renameBtn, _deleteBtn, _saveBtn, _cancelBtn;
     private readonly Label _hint;
@@ -24,8 +26,13 @@ public class ProfileEditor : Form
 
     public IReadOnlyList<Profile> Result => _profiles;
     public IReadOnlyDictionary<string, string> Renames => _renames;
+    public string? UndoHotkeyResult =>
+        string.IsNullOrWhiteSpace(_undoHotkeyBox.Text) ? null : _undoHotkeyBox.Text.Trim();
 
-    public ProfileEditor(IEnumerable<Profile> profiles, IEnumerable<AppDefinition> apps)
+    public ProfileEditor(
+        IEnumerable<Profile> profiles,
+        IEnumerable<AppDefinition> apps,
+        string? undoHotkey = null)
     {
         // Deep-copy profiles so Cancel really cancels.
         _profiles = profiles.Select(p => p with { AppIds = new HashSet<string>(p.AppIds) }).ToList();
@@ -101,7 +108,7 @@ public class ProfileEditor : Form
             _profiles[_currentIndex] = _profiles[_currentIndex] with { AllApps = _allAppsCheck.Checked };
         };
 
-        var hotkeyPanel = new Panel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(8, 6, 8, 6) };
+        var hotkeyPanel = new Panel { Dock = DockStyle.Bottom, Height = 100, Padding = new Padding(8, 6, 8, 6) };
         var hkLabel = new Label { Left = 0, Top = 6, Width = 110, Text = "Global hotkey:" };
         _hotkeyBox = new TextBox { Left = 110, Top = 4, Width = 200 };
         var hkHint = new Label { Left = 320, Top = 6, Width = 280, ForeColor = Color.Gray, Text = "e.g. Ctrl+Alt+1, Win+Shift+G" };
@@ -114,6 +121,36 @@ public class ProfileEditor : Form
         hotkeyPanel.Controls.Add(hkLabel);
         hotkeyPanel.Controls.Add(_hotkeyBox);
         hotkeyPanel.Controls.Add(hkHint);
+        var modeLabel = new Label { Left = 0, Top = 36, Width = 110, Text = "Hotkey action:" };
+        _hotkeyModeCombo = new ComboBox
+        {
+            Left = 110,
+            Top = 34,
+            Width = 200,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        _hotkeyModeCombo.Items.AddRange(new object[] { "Apply profile", "Toggle profile / previous" });
+        _hotkeyModeCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_currentIndex < 0 || _suppressItemCheck) return;
+            var current = _profiles[_currentIndex];
+            _profiles[_currentIndex] = current with { ToggleHotkey = _hotkeyModeCombo.SelectedIndex == 1 };
+        };
+        hotkeyPanel.Controls.Add(modeLabel);
+        hotkeyPanel.Controls.Add(_hotkeyModeCombo);
+        var undoLabel = new Label { Left = 0, Top = 66, Width = 110, Text = "Global Undo:" };
+        _undoHotkeyBox = new TextBox { Left = 110, Top = 64, Width = 200, Text = undoHotkey ?? "" };
+        var undoHint = new Label
+        {
+            Left = 320,
+            Top = 66,
+            Width = 280,
+            ForeColor = Color.Gray,
+            Text = "Returns to the last successful previous profile"
+        };
+        hotkeyPanel.Controls.Add(undoLabel);
+        hotkeyPanel.Controls.Add(_undoHotkeyBox);
+        hotkeyPanel.Controls.Add(undoHint);
 
         split.Panel2.Controls.Add(_appList);
         split.Panel2.Controls.Add(hotkeyPanel);
@@ -165,8 +202,10 @@ public class ProfileEditor : Form
         for (int i = 0; i < _apps.Count; i++)
             _appList.SetItemChecked(i, profile.AppIds.Contains(_apps[i].Id));
         _hotkeyBox.Text = profile.Hotkey ?? "";
+        _hotkeyModeCombo.SelectedIndex = profile.ToggleHotkey ? 1 : 0;
         _allAppsCheck.Enabled = true;
         _allAppsCheck.Checked = profile.AllApps;
+        _hotkeyModeCombo.Enabled = true;
         _suppressItemCheck = false;
         _hint.Text = $"Apps to keep running for \"{profile.Name}\":";
     }
@@ -178,6 +217,7 @@ public class ProfileEditor : Form
             _appList.SetItemChecked(i, false);
         _allAppsCheck.Checked = false;
         _allAppsCheck.Enabled = false;
+        _hotkeyModeCombo.Enabled = false;
         _suppressItemCheck = false;
         _hint.Text = "Select or create a profile.";
     }

@@ -20,6 +20,8 @@ BgToggle checks GitHub about once a day and shows **Update available** in the tr
   - **Apps** — per-app toggle (checkmark reflects whether the process is currently running).
 - **Preview profile…** shows starts, stops, identity confidence, and warnings before applying.
 - **Undo last profile** restores the previous successful manually selected profile.
+- Profile hotkeys can be configured as **Apply** or **Toggle profile / previous**.
+- An optional global **Undo hotkey** restores the prior profile without opening the tray menu.
 - **Recent operations…** shows bounded in-memory operation history and can retry failed app operations.
 - For each app you can configure:
   - `killMethod`: `graceful` (WM_CLOSE → wait → force) or `force` (kill tree immediately).

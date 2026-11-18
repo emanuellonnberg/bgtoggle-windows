@@ -138,8 +138,16 @@ public class ProfileUndoTrackerTests
         var undo = new ProfileUndoTracker();
         undo.RecordSuccessfulApply(null, "Gaming", wasUndo: false);
         Assert.Null(undo.ProfileName);
+    }
 
-        undo.RecordSuccessfulApply("Gaming", "gaming", wasUndo: false);
-        Assert.Null(undo.ProfileName);
+    [Fact]
+    public void ReapplyingCurrentProfile_PreservesExistingUndo()
+    {
+        var undo = new ProfileUndoTracker();
+        undo.RecordSuccessfulApply("Working", "Gaming", wasUndo: false);
+
+        undo.RecordSuccessfulApply("Gaming", "GAMING", wasUndo: false);
+
+        Assert.Equal("Working", undo.ProfileName);
     }
 }

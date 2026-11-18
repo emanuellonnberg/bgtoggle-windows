@@ -324,7 +324,15 @@ public class TrayApp : ApplicationContext
         {
             if (string.IsNullOrWhiteSpace(p.Hotkey)) continue;
             var captured = p;
-            _hotkeys.Register(p.Hotkey, () => ApplyProfile(captured));
+            _hotkeys.Register(
+                p.Hotkey,
+                p.ToggleHotkey
+                    ? () => ToggleProfileShortcut(captured)
+                    : () => ApplyProfile(captured));
+        }
+        if (!string.IsNullOrWhiteSpace(_config.UndoHotkey))
+        {
+            _hotkeys.Register(_config.UndoHotkey, UndoLastProfile);
         }
     }
 
@@ -333,6 +341,43 @@ public class TrayApp : ApplicationContext
 
     private void ApplyProfile(Profile profile, bool isTriggerDriven) =>
         _ = ApplyProfileAsync(profile, isTriggerDriven);
+
+    private void ToggleProfileShortcut(Profile profile)
+    {
+        if (string.Equals(
+                _config.ActiveProfile,
+                profile.Name,
+                StringComparison.OrdinalIgnoreCase) &&
+            _undo.ProfileName is { } previous)
+        {
+            var previousProfile = _config.Profiles.FirstOrDefault(p =>
+                string.Equals(
+                    p.Name,
+                    previous,
+                    StringComparison.OrdinalIgnoreCase));
+            if (previousProfile is not null)
+            {
+                _ = ApplyProfileAsync(previousProfile, isTriggerDriven: false, isUndo: true);
+                return;
+            }
+        }
+
+        _ = ApplyProfileAsync(profile, isTriggerDriven: false);
+    }
+
+    private void UndoLastProfile()
+    {
+        if (_undo.ProfileName is not { } previous)
+        {
+            _icon.ShowBalloonTip(
+                2000,
+                "BgToggle",
+                "Nothing to undo.",
+                ToolTipIcon.Info);
+            return;
+        }
+        UndoProfile(previous);
+    }
 
     // Applies and toggles run off the UI thread: graceful waits and service
     // stops can take tens of seconds, which used to freeze the tray, hotkeys
@@ -900,11 +945,18 @@ public class TrayApp : ApplicationContext
 
     private void ManageProfiles()
     {
-        using var dlg = new ProfileEditor(_config.Profiles, _config.Apps);
+        using var dlg = new ProfileEditor(
+            _config.Profiles,
+            _config.Apps,
+            _config.UndoHotkey);
         if (dlg.ShowDialog() != DialogResult.OK) return;
 
         var newProfiles = dlg.Result.ToList();
-        var updated = _config with { Profiles = newProfiles };
+        var updated = _config with
+        {
+            Profiles = newProfiles,
+            UndoHotkey = dlg.UndoHotkeyResult
+        };
         foreach (var rename in dlg.Renames)
             updated = ConfigValidator.ReplaceProfileReferences(updated, rename.Key, rename.Value);
         if (updated.ActiveProfile is not null &&
