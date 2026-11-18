@@ -34,11 +34,58 @@ public class HelperServerTests : IDisposable
 
     private void StartServer(PipeSecurity? security = null)
     {
-        _server = new HelperServer(_pipe, RecipesPath, _actions, "9.9.9", security);
+        _server = new HelperServer(
+            _pipe,
+            RecipesPath,
+            _actions,
+            "9.9.9",
+            security,
+            Environment.ProcessPath!,
+            () => PipeNative.SessionOf(Environment.ProcessId));
         _run = _server.RunAsync(_cts.Token);
     }
 
     private HelperClient Client() => new(_pipe, () => Environment.ProcessId);
+
+    [Fact]
+    public void UntrustedClientExecutable_IsRefused()
+    {
+        _server = new HelperServer(
+            _pipe,
+            RecipesPath,
+            _actions,
+            "9.9.9",
+            security: null,
+            Path.Combine(Path.GetTempPath(), "not-bgtoggle.exe"),
+            () => PipeNative.SessionOf(Environment.ProcessId));
+        _run = _server.RunAsync(_cts.Token);
+
+        var response = Client().Send(HelperProtocol.Ping, null);
+
+        Assert.NotNull(response);
+        Assert.False(response!.Ok);
+        Assert.Contains("installed BgToggle executable", response.Error);
+    }
+
+    [Fact]
+    public void ServiceOperation_FromNonConsoleSession_IsRefused()
+    {
+        _server = new HelperServer(
+            _pipe,
+            RecipesPath,
+            _actions,
+            "9.9.9",
+            security: null,
+            Environment.ProcessPath!,
+            () => PipeNative.SessionOf(Environment.ProcessId) is int session ? session + 1 : 9999);
+        _run = _server.RunAsync(_cts.Token);
+
+        var response = Client().Send(HelperProtocol.StopServices, "vendor");
+
+        Assert.False(response!.Ok);
+        Assert.Contains("active console session", response.Error);
+        Assert.Empty(_actions.Stopped);
+    }
 
     [Fact]
     public void Ping_RoundTrip()

@@ -102,7 +102,11 @@ public static class RecipeStore
 
     private static Recipe ExpandPaths(Recipe r) => r with
     {
-        DefaultLaunchPath = Expand(r.DefaultLaunchPath)
+        DefaultLaunchPath = Expand(r.DefaultLaunchPath),
+        ProcessPathPrefixes = r.ProcessPathPrefixes?
+            .Select(Expand)
+            .OfType<string>()
+            .ToArray()
     };
 
     private static string? Expand(string? value)

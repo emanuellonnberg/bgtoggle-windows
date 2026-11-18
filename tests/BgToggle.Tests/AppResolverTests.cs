@@ -87,6 +87,21 @@ public class AppResolverTests
     }
 
     [Fact]
+    public void Resolve_ExplicitAutostartNone_DoesNotUseRecipeHint()
+    {
+        var app = new AppDefinition(
+            Id: "spotify",
+            DisplayName: "Spotify",
+            RecipeId: "spotify",
+            Autostart: AutostartMethod.None,
+            UseRecipeAutostart: false);
+        var resolved = AppResolver.Resolve(app);
+
+        Assert.Equal(AutostartMethod.None, resolved.Autostart);
+        Assert.Null(resolved.AutostartKey);
+    }
+
+    [Fact]
     public void Resolve_RecipeRequiresAdmin_PropagatesToResolved()
     {
         // razer-synapse recipe ships with requiresAdmin=true

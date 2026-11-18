@@ -1,5 +1,5 @@
 {
-  "$schema": "https://example.invalid/bgtoggle-recipes.schema.json",
+  "$schema": "./recipes.schema.json",
   "_comment": "Bundled knowledge per app. Paths support %ENVVAR% expansion. Strategy values: graceful, killTree, command, stopServiceOnly, stopServiceThenKill.",
   "recipes": [
     {
@@ -151,6 +151,7 @@
       "id": "battle-net",
       "displayName": "Battle.net",
       "processNames": ["Battle.net", "Agent", "Battle.net Helper"],
+      "processPathPrefixes": ["%PROGRAMFILES(X86)%\\Battle.net", "%PROGRAMFILES(X86)%\\Blizzard"],
       "shutdown": "killTree",
       "notes": "Multi-process; Agent is the updater."
     },
@@ -185,6 +186,7 @@
       "id": "rockstar-launcher",
       "displayName": "Rockstar Games Launcher",
       "processNames": ["Launcher", "LauncherPatcher"],
+      "processPathPrefixes": ["%PROGRAMFILES%\\Rockstar Games", "%PROGRAMFILES(X86)%\\Rockstar Games"],
       "shutdown": "killTree",
       "notes": "Process is literally named Launcher.exe — risk of name collision; verify before adding."
     },
@@ -263,6 +265,7 @@
       "id": "adobe-creative-cloud",
       "displayName": "Adobe Creative Cloud",
       "processNames": ["Creative Cloud", "Adobe Desktop Service", "CCXProcess", "CCLibrary", "Adobe CEF Helper", "node"],
+      "processPathPrefixes": ["%PROGRAMFILES%\\Adobe", "%PROGRAMFILES(X86)%\\Adobe", "%COMMONPROGRAMFILES%\\Adobe", "%LOCALAPPDATA%\\Adobe", "%APPDATA%\\Adobe"],
       "shutdown": "stopServiceThenKill",
       "serviceNames": ["AGSService", "AGMService", "AdobeUpdateService"],
       "requiresAdmin": true,

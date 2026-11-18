@@ -9,6 +9,8 @@ public class ProfileEditor : Form
 {
     private readonly List<Profile> _profiles;
     private readonly List<AppDefinition> _apps;
+    private readonly Dictionary<string, string> _renames =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ListBox _profileList;
     private readonly CheckedListBox _appList;
@@ -21,6 +23,7 @@ public class ProfileEditor : Form
     private bool _suppressItemCheck;
 
     public IReadOnlyList<Profile> Result => _profiles;
+    public IReadOnlyDictionary<string, string> Renames => _renames;
 
     public ProfileEditor(IEnumerable<Profile> profiles, IEnumerable<AppDefinition> apps)
     {
@@ -214,6 +217,9 @@ public class ProfileEditor : Form
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        var originalName = _renames.FirstOrDefault(p =>
+            string.Equals(p.Value, current.Name, StringComparison.OrdinalIgnoreCase)).Key;
+        _renames[originalName ?? current.Name] = name;
         _profiles[_currentIndex] = current with { Name = name };
         ReloadProfileList(selectIndex: _currentIndex);
     }

@@ -40,10 +40,14 @@ If a recipe is wrong on someone's machine (different install path, vendor change
 ## Code contributions
 
 - Build: `dotnet build`
-- Target: .NET 8, WinForms, Windows-only.
+- Target: .NET 10, WinForms, Windows-only.
 - No external dependencies beyond `System.ServiceProcess.ServiceController`.
+- The tray and helper share safety rules through `BgToggle.Core`; changes to recipes or helper authorization need matching tests.
+- Ambiguous recipes must include `processPathPrefixes` or `processPublishers`; prefer a trusted install directory or publisher for new recipes.
 - Keep PRs scoped: one feature or one bug per PR. Recipe additions can batch.
-- No test suite yet. Manual smoke test against your own tray apps before opening a PR.
+- Test suite: run `dotnet test tests/BgToggle.Tests/BgToggle.Tests.csproj --configuration Release`.
+- New tray behavior should have a pure-state/unit-test seam; avoid copying production transition logic into test harnesses.
+- Manual smoke tests are still required for recipe changes because CI cannot start vendor software or exercise Windows services reliably.
 
 ## Code of conduct
 

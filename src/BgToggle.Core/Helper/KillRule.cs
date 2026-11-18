@@ -1,6 +1,11 @@
 namespace BgToggle;
 
-public record RunningProcess(int Pid, int SessionId, string Name);
+public record RunningProcess(
+    int Pid,
+    int SessionId,
+    string Name,
+    string? ExecutablePath = null,
+    string? Publisher = null);
 
 /// <summary>
 /// Which processes the LocalSystem helper may end for a client. A process in
@@ -15,13 +20,19 @@ public static class KillRule
         RunningProcess p,
         int clientSessionId,
         IReadOnlySet<string> listedNames,
-        IReadOnlySet<int> recipeServicePids)
+        IReadOnlySet<int> recipeServicePids,
+        IReadOnlyList<string>? pathPrefixes = null,
+        IReadOnlyList<string>? publishers = null)
     {
         if (p.SessionId == 0)
             return recipeServicePids.Contains(p.Pid);
 
         return p.SessionId == clientSessionId
             && clientSessionId != 0
-            && listedNames.Contains(ExeNames.Strip(p.Name));
+            && ProcessMatch.Matches(
+                new ProcessIdentity(p.Pid, p.SessionId, p.Name, p.ExecutablePath, p.Publisher),
+                listedNames,
+                pathPrefixes,
+                publishers);
     }
 }

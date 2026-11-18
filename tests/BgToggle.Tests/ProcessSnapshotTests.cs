@@ -66,4 +66,29 @@ public class ProfileApplierDiffTests
         Assert.Equal(new[] { "steam" }, diff.ToStart.Select(a => a.Id));
         Assert.Equal(new[] { "discord" }, diff.AlreadyOk.Select(a => a.Id));
     }
+
+    public class ProcessStartupTests
+    {
+        [Fact]
+        public void Start_AppExitsBeforeVerification_IsFalse()
+        {
+            var app = new ResolvedApp(
+                Id: "exit",
+                DisplayName: "Exit immediately",
+                ProcessNames: new[] { "bgtoggle-test-no-such-process-" + Guid.NewGuid().ToString("N") },
+                LaunchPath: Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                LaunchArgs: "/c exit 0",
+                Shutdown: ShutdownStrategy.KillTree,
+                ShutdownCommand: null,
+                ServiceNames: Array.Empty<string>(),
+                ServicesToLeaveAlone: Array.Empty<string>(),
+                GracefulTimeoutMs: 100,
+                Autostart: AutostartMethod.None,
+                AutostartKey: null,
+                RequiresAdmin: false,
+                Notes: null);
+
+            Assert.False(ProcessManager.Start(app, log: null, TimeSpan.FromMilliseconds(400)));
+        }
+    }
 }

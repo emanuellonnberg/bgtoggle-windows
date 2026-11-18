@@ -30,15 +30,28 @@ jobs:
         shell: pwsh
         run: |
           $json = Get-Content recipes.json -Raw | ConvertFrom-Json
+          $schema = Get-Content recipes.schema.json -Raw | ConvertFrom-Json
+          if (-not $schema.'$schema') {
+            throw "recipes.schema.json is missing its schema declaration"
+          }
           if (-not $json.recipes -or $json.recipes.Count -lt 1) {
             throw "recipes.json has no recipes"
           }
+          $ids = @{}
+          $ambiguous = @('agent', 'launcher', 'node')
           $allowed = @('graceful','killTree','command','stopServiceOnly','stopServiceThenKill')
           foreach ($r in $json.recipes) {
             if (-not $r.id)          { throw "recipe missing id: $($r | ConvertTo-Json -Compress)" }
+            if ($ids.ContainsKey($r.id)) { throw "duplicate recipe id '$($r.id)'" }
+            $ids[$r.id] = $true
             if (-not $r.displayName) { throw "recipe $($r.id) missing displayName" }
             if (-not $r.processNames -or $r.processNames.Count -lt 1) {
               throw "recipe $($r.id) missing processNames"
+            }
+            $processNames = @($r.processNames | ForEach-Object { $_ -replace '\.exe$','' })
+            if (($processNames | Where-Object { $ambiguous -icontains $_ }) -and
+                -not $r.processPathPrefixes -and -not $r.processPublishers) {
+              throw "recipe $($r.id) has an ambiguous process name without path/publisher constraints"
             }
             if ($r.shutdown -and $allowed -notcontains $r.shutdown) {
               throw "recipe $($r.id) has invalid shutdown '$($r.shutdown)'"

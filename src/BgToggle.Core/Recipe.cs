@@ -51,5 +51,7 @@ public record Recipe(
     string[]? ServicesToLeaveAlone = null,
     AutostartCandidate[]? AutostartHints = null,
     string? Notes = null,
-    bool RequiresAdmin = false
+    bool RequiresAdmin = false,
+    string[]? ProcessPathPrefixes = null,
+    string[]? ProcessPublishers = null
 );

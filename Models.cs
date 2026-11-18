@@ -32,7 +32,10 @@ public record AppDefinition(
     int GracefulTimeoutMs = 3000,
     AutostartMethod Autostart = AutostartMethod.None,
     string? AutostartKey = null,
-    string? RecipeId = null
+    string? RecipeId = null,
+    bool UseRecipeAutostart = true,
+    string[]? TrustedProcessPathPrefixes = null,
+    string[]? TrustedProcessPublishers = null
 );
 
 /// <summary>
@@ -116,12 +119,28 @@ public static class AppResolver
         // Autostart override: if AppDefinition set it, win. Otherwise pick the
         // first recipe hint.
         var autostart = app.Autostart;
-        var autostartKey = app.AutostartKey;
-        if (autostart == AutostartMethod.None && recipe?.AutostartHints is { Length: > 0 } hints)
+        string? autostartKey = null;
+        if (app.UseRecipeAutostart &&
+            autostart == AutostartMethod.None &&
+            recipe?.AutostartHints is { Length: > 0 } hints)
         {
             autostart = hints[0].Method;
             autostartKey = hints[0].Key;
         }
+        else
+        {
+            autostartKey = app.AutostartKey;
+        }
+
+        var pathPrefixes = ProcessTargetRoots(
+            launchPath,
+            (app.TrustedProcessPathPrefixes ?? Array.Empty<string>())
+                .Concat(recipe?.ProcessPathPrefixes ?? Array.Empty<string>()));
+        var publishers = (app.TrustedProcessPublishers ?? Array.Empty<string>())
+            .Concat(recipe?.ProcessPublishers ?? Array.Empty<string>())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         return new ResolvedApp(
             Id: app.Id,
@@ -139,7 +158,30 @@ public static class AppResolver
             RequiresAdmin: recipe?.RequiresAdmin ?? false,
             Notes: recipe?.Notes,
             RecipeId: recipe?.Id,
-            HelperEligible: recipe is not null && recipeIsBundled
+            HelperEligible: recipe is not null && recipeIsBundled,
+            ProcessPathPrefixes: pathPrefixes,
+            ProcessPublishers: publishers.Length > 0 ? publishers : null
         );
+    }
+
+    private static string[]? ProcessTargetRoots(string? launchPath, IEnumerable<string> configured)
+    {
+        var roots = configured
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(Environment.ExpandEnvironmentVariables)
+            .ToList();
+
+        if (!string.IsNullOrWhiteSpace(launchPath) &&
+            string.Equals(Path.GetExtension(launchPath), ".exe", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetDirectoryName(launchPath) is { } launchDirectory)
+        {
+            roots.Add(launchDirectory);
+        }
+
+        return roots
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray() is { Length: > 0 } values
+            ? values
+            : null;
     }
 }

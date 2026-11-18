@@ -10,26 +10,78 @@ namespace BgToggle;
 /// </summary>
 public sealed class ProcessSnapshot
 {
-    private readonly HashSet<string> _names;
+    private readonly Dictionary<string, List<ProcessIdentity>> _processes;
 
     public ProcessSnapshot(IEnumerable<string> processNames)
     {
-        _names = new HashSet<string>(processNames.Select(ExeNames.Strip), StringComparer.OrdinalIgnoreCase);
+        _processes = processNames
+            .Select(name => new ProcessIdentity(0, -1, ExeNames.Strip(name)))
+            .GroupBy(p => ExeNames.Strip(p.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
     }
 
-    public static ProcessSnapshot Take()
+    public static ProcessSnapshot Take(IEnumerable<ResolvedApp>? apps = null)
     {
-        var names = new List<string>();
+        var constrained = (apps ?? Array.Empty<ResolvedApp>())
+            .Where(a => a.ProcessPathPrefixes is { Length: > 0 } ||
+                        a.ProcessPublishers is { Length: > 0 })
+            .ToList();
+        var constrainedNames = constrained
+            .SelectMany(a => a.ProcessNames)
+            .Select(ExeNames.Strip)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var needsPublisher = constrained.Any(a => a.ProcessPublishers is { Length: > 0 });
+
+        var identities = new List<ProcessIdentity>();
         foreach (var p in Process.GetProcesses())
         {
-            try { names.Add(p.ProcessName); }
+            try
+            {
+                var capturePath = constrainedNames.Contains(p.ProcessName);
+                identities.Add(ProcessMatch.Capture(
+                    p,
+                    includePath: capturePath,
+                    includePublisher: capturePath && needsPublisher));
+            }
             catch { /* exited mid-enumeration */ }
             finally { p.Dispose(); }
         }
-        return new ProcessSnapshot(names);
+        var snapshot = new ProcessSnapshot(Array.Empty<string>());
+        snapshot.Add(identities);
+        return snapshot;
     }
 
-    public bool Contains(string exeName) => _names.Contains(ExeNames.Strip(exeName));
+    private void Add(IEnumerable<ProcessIdentity> identities)
+    {
+        foreach (var identity in identities)
+        {
+            var name = ExeNames.Strip(identity.Name);
+            if (!_processes.TryGetValue(name, out var list))
+                _processes[name] = list = new();
+            list.Add(identity);
+        }
+    }
 
-    public bool ContainsAny(IEnumerable<string> exeNames) => exeNames.Any(Contains);
+    public bool Contains(string exeName) =>
+        _processes.ContainsKey(ExeNames.Strip(exeName));
+
+    public bool ContainsAny(IEnumerable<string> exeNames) =>
+        exeNames.Any(Contains);
+
+    public bool ContainsAny(
+        IEnumerable<string> exeNames,
+        IEnumerable<string>? pathPrefixes,
+        IEnumerable<string>? publishers)
+    {
+        var constrained = (pathPrefixes?.Any() ?? false) || (publishers?.Any() ?? false);
+        if (!constrained) return ContainsAny(exeNames);
+
+        foreach (var name in exeNames)
+        {
+            if (!_processes.TryGetValue(ExeNames.Strip(name), out var processes)) continue;
+            if (processes.Any(p => ProcessMatch.Matches(p, exeNames, pathPrefixes, publishers)))
+                return true;
+        }
+        return false;
+    }
 }

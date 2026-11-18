@@ -6,16 +6,16 @@ public class TrayApp : ApplicationContext
     private Config _config;
     private HotkeyManager _hotkeys;
     private List<RecipeIssue> _recipeIssues = new();
+    private List<ConfigIssue> _configIssues = new();
     private TriggerWatcher? _triggers;
-    // Per-trigger stash: profile that was active when the trigger fired.
-    // Keyed by Trigger.ExeName so nested triggers (launcher → game) restore
-    // in LIFO order naturally — each one stashes whatever was current.
-    private readonly Dictionary<string, string?> _triggerStash =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly TriggerCoordinator _triggerCoordinator = new();
+    private readonly OperationHistory _history = new();
+    private readonly ProfileUndoTracker _undo = new();
 
     public TrayApp()
     {
         _config = LoadConfigOrDefault();
+        RefreshConfigIssues();
         var recipes = RecipeStore.Load();
         _recipeIssues = RecipeValidator.Validate(recipes);
         if (_recipeIssues.Count > 0)
@@ -133,7 +133,14 @@ public class TrayApp : ApplicationContext
         _triggers?.Dispose();
         _triggers = new TriggerWatcher(
             triggersProvider: () => (IReadOnlyList<Trigger>)(_config.Triggers ?? new()),
-            isRunning: ProcessManager.IsRunning,
+            isRunningMany: names =>
+            {
+                var snapshot = ProcessSnapshot.Take();
+                return names.ToDictionary(
+                    name => name,
+                    snapshot.Contains,
+                    StringComparer.OrdinalIgnoreCase);
+            },
             onEvent: HandleTriggerEvent
         );
         _triggers.Start();
@@ -141,16 +148,18 @@ public class TrayApp : ApplicationContext
 
     private void HandleTriggerEvent(Trigger trigger, TriggerEvent ev)
     {
-        var targetProfileName = ev == TriggerEvent.Running
-            ? trigger.WhileRunningProfile
-            : trigger.OnExitProfile ?? GetStashedProfile(trigger.ExeName);
+        var currentProfileName = _applyingProfileName ?? _config.ActiveProfile;
+        var targetProfileName = _triggerCoordinator.Resolve(
+            trigger,
+            ev,
+            currentProfileName);
 
         if (string.IsNullOrEmpty(targetProfileName))
         {
             Logger.Info($"Trigger '{trigger.ExeName}' {ev}: no target profile (stash empty); skipping");
             return;
         }
-        if (string.Equals(targetProfileName, _config.ActiveProfile, StringComparison.Ordinal))
+        if (string.Equals(targetProfileName, currentProfileName, StringComparison.Ordinal))
         {
             Logger.Info($"Trigger '{trigger.ExeName}' {ev}: target profile '{targetProfileName}' already active; skipping");
             return;
@@ -164,20 +173,12 @@ public class TrayApp : ApplicationContext
             return;
         }
 
-        if (ev == TriggerEvent.Running)
-            _triggerStash[trigger.ExeName] = _config.ActiveProfile;
-        else
-            _triggerStash.Remove(trigger.ExeName);
-
         Logger.Info($"Trigger '{trigger.ExeName}' {ev} → applying profile '{profile.Name}'");
         _icon.ShowBalloonTip(2000, "BgToggle",
             $"{trigger.ExeName} {(ev == TriggerEvent.Running ? "started" : "exited")} → {profile.Name}",
             ToolTipIcon.Info);
         ApplyProfile(profile, isTriggerDriven: true);
     }
-
-    private string? GetStashedProfile(string exeName) =>
-        _triggerStash.TryGetValue(exeName, out var v) ? v : null;
 
     private void RebuildMenu()
     {
@@ -204,13 +205,23 @@ public class TrayApp : ApplicationContext
                 profilesItem.DropDownItems.Add(item);
             }
             menu.Items.Add(profilesItem);
+            menu.Items.Add("Preview profile…", null, (_, _) => PreviewProfile());
+            if (_undo.ProfileName is not null &&
+                _config.Profiles.Any(p => string.Equals(
+                    p.Name,
+                    _undo.ProfileName,
+                    StringComparison.OrdinalIgnoreCase)))
+            {
+                var undoName = _undo.ProfileName;
+                menu.Items.Add($"Undo last profile: {undoName}", null, (_, _) => UndoProfile(undoName));
+            }
             menu.Items.Add(new ToolStripSeparator());
         }
 
         if (_config.Apps.Count > 0)
         {
             var appsItem = new ToolStripMenuItem("Apps");
-            var snapshot = ProcessSnapshot.Take();
+            var snapshot = ProcessSnapshot.Take(_config.Apps.Select(AppResolver.Resolve));
             foreach (var app in _config.Apps)
             {
                 var resolved = AppResolver.Resolve(app);
@@ -232,6 +243,7 @@ public class TrayApp : ApplicationContext
         menu.Items.Add("Manage profiles…", null, (_, _) => ManageProfiles());
         menu.Items.Add("Manage apps…", null, (_, _) => ManageApps());
         menu.Items.Add("Triggers…", null, (_, _) => ManageTriggers());
+        menu.Items.Add("Recent operations…", null, (_, _) => ShowOperationHistory());
 
         var sysMenu = new ToolStripMenuItem("System");
         var helperItem = new ToolStripMenuItem(HelperStatusText(), null, (_, _) => OpenUrl(HelperHelpUrl));
@@ -251,6 +263,13 @@ public class TrayApp : ApplicationContext
         {
             var issuesItem = new ToolStripMenuItem($"Recipe issues: {_recipeIssues.Count}", null,
                 (_, _) => ShowRecipeIssues())
+            { ForeColor = Color.DarkOrange };
+            menu.Items.Add(issuesItem);
+        }
+        if (_configIssues.Count > 0)
+        {
+            var issuesItem = new ToolStripMenuItem($"Config issues: {_configIssues.Count}", null,
+                (_, _) => ShowConfigIssues())
             { ForeColor = Color.DarkOrange };
             menu.Items.Add(issuesItem);
         }
@@ -274,7 +293,7 @@ public class TrayApp : ApplicationContext
         {
             if (topItem is ToolStripMenuItem { Text: "Apps" } appsItem)
             {
-                var snapshot = ProcessSnapshot.Take();
+                var snapshot = ProcessSnapshot.Take(_config.Apps.Select(AppResolver.Resolve));
                 foreach (ToolStripItem sub in appsItem.DropDownItems)
                 {
                     if (sub is ToolStripMenuItem mi && mi.Tag is string id)
@@ -302,21 +321,36 @@ public class TrayApp : ApplicationContext
         }
     }
 
-    private void ApplyProfile(Profile profile) => ApplyProfile(profile, isTriggerDriven: false);
+    private void ApplyProfile(Profile profile) =>
+        ApplyProfile(profile, isTriggerDriven: false);
 
     // Applies and toggles run off the UI thread: graceful waits and service
     // stops can take tens of seconds, which used to freeze the tray, hotkeys
     // and trigger polling. One runs at a time; a profile requested meanwhile
     // is queued (latest wins) and applied when the current one finishes.
     private bool _busy;
-    private (string ProfileName, bool IsTriggerDriven)? _queued;
+    private (string ProfileName, bool IsTriggerDriven, bool IsUndo)? _queued;
+    private string? _applyingProfileName;
 
-    private async void ApplyProfile(Profile profile, bool isTriggerDriven)
+    private async void ApplyProfile(
+        Profile profile,
+        bool isTriggerDriven,
+        DiffResult? precomputedDiff = null,
+        bool isUndo = false)
     {
         if (_busy)
         {
+            if (precomputedDiff is not null)
+            {
+                _icon.ShowBalloonTip(
+                    2000,
+                    "BgToggle",
+                    "Wait for the current operation before applying this preview.",
+                    ToolTipIcon.Info);
+                return;
+            }
             Logger.Info($"Busy; queued profile '{profile.Name}'");
-            _queued = (profile.Name, isTriggerDriven);
+            _queued = (profile.Name, isTriggerDriven, isUndo);
             return;
         }
 
@@ -325,7 +359,8 @@ public class TrayApp : ApplicationContext
         _busy = true;
         try
         {
-            var diff = ProfileApplier.Diff(profile, _config);
+            var diff = precomputedDiff ?? ProfileApplier.Diff(profile, _config);
+            var previousProfileName = _config.ActiveProfile;
             var changes = diff.ToStart.Count + diff.ToStop.Count;
 
             // Trigger-driven applies skip the confirm dialog — the user is in a
@@ -340,24 +375,51 @@ public class TrayApp : ApplicationContext
                 if (ok != DialogResult.Yes) return;
             }
 
-            // Record the target up front so a trigger firing mid-apply
-            // stashes the profile we are switching to, not the old one.
-            _config = _config with { ActiveProfile = profile.Name };
-            ConfigStore.Save(_config);
+            // Record the in-flight target separately so trigger restoration
+            // sees the transition target without persisting a failed apply.
+            _applyingProfileName = profile.Name;
 
             _icon.Text = $"BgToggle — applying {profile.Name}…";
             Logger.Info($"Applying profile '{profile.Name}' (start {diff.ToStart.Count}, stop {diff.ToStop.Count})");
-            await Task.Run(() => ProfileApplier.Apply(diff, msg => Logger.Info(msg)));
-            _icon.ShowBalloonTip(2000, "BgToggle", $"Profile applied: {profile.Name}", ToolTipIcon.Info);
+            var result = await Task.Run(() => ProfileApplier.Apply(diff, msg => Logger.Info(msg)));
+            if (result.Success)
+            {
+                _config = _config with { ActiveProfile = profile.Name };
+                ConfigStore.Save(_config);
+                _undo.RecordSuccessfulApply(
+                    previousProfileName,
+                    profile.Name,
+                    wasUndo: isUndo || isTriggerDriven);
+                RecordProfileResult(profile, result);
+                _icon.ShowBalloonTip(2000, "BgToggle", $"Profile applied: {profile.Name}", ToolTipIcon.Info);
+            }
+            else
+            {
+                RecordProfileResult(profile, result);
+                var failed = string.Join(", ", result.Failures.Select(x => x.App.DisplayName));
+                _icon.ShowBalloonTip(5000, "BgToggle",
+                    $"Profile partially applied: {profile.Name}\nFailed: {failed}", ToolTipIcon.Warning);
+            }
         }
         catch (Exception ex)
         {
             Logger.Error($"ApplyProfile '{profile.Name}' threw", ex);
+            RecordHistory(
+                new OperationHistoryEntry(
+                    DateTime.UtcNow,
+                    OperationKind.ApplyProfile,
+                    null,
+                    profile.Name,
+                    false,
+                    ex.Message,
+                    ShouldRun: true,
+                    CanRetry: false));
             _icon.ShowBalloonTip(3000, "BgToggle", $"Apply failed: {ex.Message}", ToolTipIcon.Error);
         }
         finally
         {
             _busy = false;
+            _applyingProfileName = null;
             _icon.Text = "BgToggle";
             RebuildMenu();
             RunQueued();
@@ -376,7 +438,7 @@ public class TrayApp : ApplicationContext
             Logger.Warn($"Queued profile '{next.ProfileName}' no longer exists; skipping");
             return;
         }
-        ApplyProfile(profile, next.IsTriggerDriven);
+        ApplyProfile(profile, next.IsTriggerDriven, isUndo: next.IsUndo);
     }
 
     private static string BuildDiffSummary(DiffResult diff)
@@ -409,23 +471,200 @@ public class TrayApp : ApplicationContext
         _busy = true;
         try
         {
-            await Task.Run(() =>
+            var shouldRun = !ProcessManager.IsRunning(app);
+            var changed = await Task.Run(() =>
             {
-                if (ProcessManager.IsRunning(app))
-                    ProcessManager.Stop(app, msg => Logger.Info(msg));
-                else
-                    ProcessManager.Start(app, msg => Logger.Info(msg));
+                return ApplyRequestedAppState(app, shouldRun);
             });
+            RecordHistory(
+                new OperationHistoryEntry(
+                    DateTime.UtcNow,
+                    shouldRun ? OperationKind.StartApp : OperationKind.StopApp,
+                    app.Id,
+                    app.DisplayName,
+                    changed,
+                    changed
+                        ? (shouldRun ? "Started" : "Stopped")
+                        : "Did not reach the requested state",
+                    shouldRun,
+                    !changed));
+            if (!changed)
+                _icon.ShowBalloonTip(3000, "BgToggle", $"{app.DisplayName} did not reach the requested state.", ToolTipIcon.Warning);
         }
         catch (Exception ex)
         {
             Logger.Error($"Toggle '{app.DisplayName}' threw", ex);
+            RecordHistory(
+                new OperationHistoryEntry(
+                    DateTime.UtcNow,
+                    ProcessManager.IsRunning(app)
+                        ? OperationKind.StopApp
+                        : OperationKind.StartApp,
+                    app.Id,
+                    app.DisplayName,
+                    false,
+                    ex.Message,
+                    !ProcessManager.IsRunning(app),
+                    CanRetry: true));
         }
         finally
         {
             _busy = false;
             RunQueued();
         }
+    }
+
+    private static bool ApplyRequestedAppState(ResolvedApp app, bool shouldRun)
+    {
+        var diff = shouldRun
+            ? new DiffResult(
+                new[] { app },
+                Array.Empty<ResolvedApp>(),
+                Array.Empty<ResolvedApp>())
+            : new DiffResult(
+                Array.Empty<ResolvedApp>(),
+                new[] { app },
+                Array.Empty<ResolvedApp>());
+        return ProfileApplier.Apply(diff, msg => Logger.Info(msg)).Success;
+    }
+
+    private void PreviewProfile()
+    {
+        using var dialog = new ProfilePreviewDialog(_config);
+        if (dialog.ShowDialog() != DialogResult.OK ||
+            dialog.SelectedProfile is not { } profile ||
+            dialog.Preview is not { } preview)
+        {
+            return;
+        }
+
+        ApplyProfile(profile, isTriggerDriven: false, preview.Diff);
+    }
+
+    private void UndoProfile(string profileName)
+    {
+        var profile = _config.Profiles.FirstOrDefault(p =>
+            string.Equals(p.Name, profileName, StringComparison.OrdinalIgnoreCase));
+        if (profile is null)
+        {
+            _undo.Clear();
+            RebuildMenu();
+            return;
+        }
+        ApplyProfile(profile, isTriggerDriven: false, isUndo: true);
+    }
+
+    private void ShowOperationHistory()
+    {
+        using var dialog = new OperationHistoryDialog(_history.Entries);
+        if (dialog.ShowDialog() == DialogResult.OK &&
+            dialog.SelectedRetry is { } retry)
+        {
+            RetryOperation(retry);
+        }
+    }
+
+    private async void RetryOperation(OperationHistoryEntry entry)
+    {
+        if (_busy)
+        {
+            _icon.ShowBalloonTip(
+                2000,
+                "BgToggle",
+                "Wait for the current operation before retrying.",
+                ToolTipIcon.Info);
+            return;
+        }
+
+        var definition = _config.Apps.FirstOrDefault(a =>
+            string.Equals(a.Id, entry.AppId, StringComparison.OrdinalIgnoreCase));
+        if (definition is null)
+        {
+            _icon.ShowBalloonTip(
+                3000,
+                "BgToggle",
+                $"Cannot retry: app '{entry.Target}' is no longer configured.",
+                ToolTipIcon.Warning);
+            return;
+        }
+
+        var app = AppResolver.Resolve(definition);
+        _busy = true;
+        try
+        {
+            var success = await Task.Run(() => ApplyRequestedAppState(app, entry.ShouldRun));
+            RecordHistory(entry with
+            {
+                Timestamp = DateTime.UtcNow,
+                Success = success,
+                Detail = success ? "Retry succeeded" : "Retry did not reach the requested state",
+                CanRetry = !success
+            });
+            _icon.ShowBalloonTip(
+                3000,
+                "BgToggle",
+                success ? $"Retry succeeded: {app.DisplayName}" : $"Retry failed: {app.DisplayName}",
+                success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Retry '{entry.Target}' threw", ex);
+            RecordHistory(entry with
+            {
+                Timestamp = DateTime.UtcNow,
+                Success = false,
+                Detail = ex.Message,
+                CanRetry = true
+            });
+            _icon.ShowBalloonTip(
+                3000,
+                "BgToggle",
+                $"Retry failed: {entry.Target}\n{ex.Message}",
+                ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _busy = false;
+            RunQueued();
+        }
+    }
+
+    private void RecordProfileResult(Profile profile, ProfileApplyResult result)
+    {
+        RecordHistory(
+            new OperationHistoryEntry(
+                DateTime.UtcNow,
+                OperationKind.ApplyProfile,
+                null,
+                profile.Name,
+                result.Success,
+                result.Success
+                    ? $"{result.Apps.Count} app operation(s) completed"
+                    : $"{result.Failures.Count} app operation(s) failed",
+                ShouldRun: true,
+                CanRetry: false));
+
+        foreach (var app in result.Apps)
+        {
+            RecordHistory(
+                new OperationHistoryEntry(
+                    DateTime.UtcNow,
+                    app.ShouldRun ? OperationKind.StartApp : OperationKind.StopApp,
+                    app.App.Id,
+                    app.App.DisplayName,
+                    app.Success,
+                    app.Success
+                        ? (app.ShouldRun ? "Started" : "Stopped")
+                        : string.Join("; ", app.Errors),
+                    app.ShouldRun,
+                    !app.Success));
+        }
+    }
+
+    private void RecordHistory(OperationHistoryEntry entry)
+    {
+        _history.Add(entry);
+        RebuildMenu();
     }
 
     private void RunScanner()
@@ -443,9 +682,10 @@ public class TrayApp : ApplicationContext
         using var dlg = new ScanDialog(matches);
         if (dlg.ShowDialog() != DialogResult.OK) return;
 
+        var apps = _config.Apps.ToList();
         foreach (var picked in dlg.Selected)
         {
-            _config.Apps.Add(new AppDefinition(
+            apps.Add(new AppDefinition(
                 Id: picked.Recipe.Id,
                 DisplayName: picked.Recipe.DisplayName,
                 ExeName: picked.Recipe.ProcessNames.FirstOrDefault() ?? "",
@@ -453,7 +693,9 @@ public class TrayApp : ApplicationContext
                 RecipeId: picked.Recipe.Id
             ));
         }
-        ConfigStore.Save(_config);
+        var updated = _config with { Apps = apps };
+        if (!TrySaveValidated(updated, "scanned apps")) return;
+        _config = updated;
         RebuildMenu();
     }
 
@@ -485,11 +727,16 @@ public class TrayApp : ApplicationContext
         if (dlg.ShowDialog() != DialogResult.OK) return;
 
         var newProfiles = dlg.Result.ToList();
-        var active = _config.ActiveProfile;
-        if (active is not null && !newProfiles.Any(p => p.Name == active)) active = null;
-
-        _config = _config with { Profiles = newProfiles, ActiveProfile = active };
-        ConfigStore.Save(_config);
+        var updated = _config with { Profiles = newProfiles };
+        foreach (var rename in dlg.Renames)
+            updated = ConfigValidator.ReplaceProfileReferences(updated, rename.Key, rename.Value);
+        if (updated.ActiveProfile is not null &&
+            !updated.Profiles.Any(p => string.Equals(p.Name, updated.ActiveProfile, StringComparison.OrdinalIgnoreCase)))
+        {
+            updated = updated with { ActiveProfile = null };
+        }
+        if (!TrySaveValidated(updated, "profiles")) return;
+        _config = updated;
         RegisterHotkeys();
         RebuildMenu();
     }
@@ -501,13 +748,21 @@ public class TrayApp : ApplicationContext
 
         var newApps = dlg.Result.ToList();
         var newIds = newApps.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Profiles may reference removed apps — strip dangling ids.
-        var newProfiles = _config.Profiles
-            .Select(p => p with { AppIds = new HashSet<string>(p.AppIds.Where(id => newIds.Contains(id))) })
+        var renamed = ConfigValidator.ReplaceAppReferences(_config, dlg.Renames);
+
+        // Preserve profile memberships across app ID edits, and strip only
+        // memberships for apps that were actually removed.
+        var newProfiles = renamed.Profiles
+            .Select(p => p with
+            {
+                AppIds = new HashSet<string>(
+                    p.AppIds.Where(id => newIds.Contains(id)))
+            })
             .ToList();
 
-        _config = _config with { Apps = newApps, Profiles = newProfiles };
-        ConfigStore.Save(_config);
+        var updated = _config with { Apps = newApps, Profiles = newProfiles };
+        if (!TrySaveValidated(updated, "apps")) return;
+        _config = updated;
         RebuildMenu();
     }
 
@@ -517,8 +772,10 @@ public class TrayApp : ApplicationContext
         using var dlg = new TriggerEditor(existing, _config.Profiles.Select(p => p.Name));
         if (dlg.ShowDialog() != DialogResult.OK) return;
 
-        _config = _config with { Triggers = dlg.Result.ToList() };
-        ConfigStore.Save(_config);
+        var updated = _config with { Triggers = dlg.Result.ToList() };
+        if (!TrySaveValidated(updated, "triggers")) return;
+        _config = updated;
+        _triggerCoordinator.Reset();
         // Re-prime so newly added triggers don't fire for already-running apps.
         _triggers?.Prime();
         Logger.Info($"Saved {_config.Triggers!.Count} trigger(s); re-primed watcher");
@@ -564,6 +821,38 @@ public class TrayApp : ApplicationContext
     {
         var text = string.Join(Environment.NewLine, _recipeIssues.Select(i => i.ToString()));
         MessageBox.Show(text, "Recipe issues", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ShowConfigIssues()
+    {
+        var text = string.Join(Environment.NewLine, _configIssues.Select(i => i.ToString()));
+        MessageBox.Show(text, "Config issues", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private void RefreshConfigIssues()
+    {
+        _configIssues = ConfigValidator.Validate(_config);
+        if (_configIssues.Count > 0)
+        {
+            Logger.Info($"Config validator found {_configIssues.Count} issue(s):");
+            foreach (var issue in _configIssues) Logger.Info($"  {issue}");
+        }
+    }
+
+    private bool TrySaveValidated(Config updated, string area)
+    {
+        var issues = ConfigValidator.Validate(updated);
+        if (issues.Any(i => i.Severity == "ERROR"))
+        {
+            MessageBox.Show(
+                string.Join(Environment.NewLine, issues.Select(i => i.ToString())),
+                $"BgToggle — cannot save {area}", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        ConfigStore.Save(updated);
+        _configIssues = issues;
+        return true;
     }
 
     private const string HelperHelpUrl = "https://github.com/emanuellonnberg/bgtoggle-windows#helper-service";
@@ -627,6 +916,8 @@ public class TrayApp : ApplicationContext
         }
 
         _config = loaded;
+        RefreshConfigIssues();
+        _triggerCoordinator.Reset();
         var recipes = RecipeStore.Load(forceReload: true);
         _recipeIssues = RecipeValidator.Validate(recipes);
         RegisterHotkeys();

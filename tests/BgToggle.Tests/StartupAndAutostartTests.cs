@@ -84,10 +84,26 @@ public class TrayAutostartAndRestoreTests : IDisposable
 
         Assert.Equal(0, restored);
         Assert.Equal("new.exe", RunValue("A"));
-        using (var stash = Registry.CurrentUser.OpenSubKey(StashPath)) Assert.Empty(stash!.GetValueNames());
+        using (var stash = Registry.CurrentUser.OpenSubKey(StashPath)) Assert.NotEmpty(stash!.GetValueNames());
     }
 
     [Fact]
     public void RestoreAll_NothingStashed_ReturnsZero() =>
         Assert.Equal(0, AutostartManager.RestoreAll(Registry.CurrentUser, RunPath, StashPath, _startup));
+
+    [Fact]
+    public void Disable_ExistingStartupStash_ThrowsAndPreservesBothFiles()
+    {
+        const string key = "vendor.lnk";
+        var original = Path.Combine(_startup, key);
+        var stash = original + ".bgtoggle.disabled";
+        File.WriteAllText(original, "new");
+        File.WriteAllText(stash, "old");
+        var ex = Assert.Throws<IOException>(
+            () => AutostartManager.MoveWithoutOverwrite(original, stash));
+
+        Assert.Contains("already exists", ex.Message);
+        Assert.Equal("new", File.ReadAllText(original));
+        Assert.Equal("old", File.ReadAllText(stash));
+    }
 }

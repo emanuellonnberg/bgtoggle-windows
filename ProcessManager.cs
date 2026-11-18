@@ -4,6 +4,7 @@ namespace BgToggle;
 
 public static class ProcessManager
 {
+    private static readonly TimeSpan StartupVerificationTimeout = TimeSpan.FromSeconds(10);
     /// <summary>
     /// The elevated helper, set by the tray at startup. Null (or not running)
     /// means every operation is done locally, as unelevated BgToggle can.
@@ -11,14 +12,56 @@ public static class ProcessManager
     public static IHelperClient? Helper { get; set; }
 
     /// <summary>Processes matching the given names. Callers must dispose them.</summary>
-    public static IReadOnlyList<Process> FindRunning(IEnumerable<string> exeNames)
+    public static IReadOnlyList<Process> FindRunning(ResolvedApp app)
     {
-        var wanted = new HashSet<string>(exeNames.Select(ExeNames.Strip), StringComparer.OrdinalIgnoreCase);
+        return FindRunning(app.ProcessNames, app.ProcessPathPrefixes, app.ProcessPublishers);
+    }
+
+    public static IReadOnlyList<ProcessIdentity> FindRunningIdentities(IEnumerable<string> exeNames)
+    {
+        var wanted = exeNames.Select(ExeNames.Strip).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var identities = new List<ProcessIdentity>();
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                if (wanted.Contains(process.ProcessName))
+                    identities.Add(ProcessMatch.Capture(process, includePublisher: true));
+            }
+            catch
+            {
+                // Processes may exit between enumeration and identity capture.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return identities;
+    }
+
+    public static IReadOnlyList<Process> FindRunning(
+        IEnumerable<string> exeNames,
+        IEnumerable<string>? pathPrefixes = null,
+        IEnumerable<string>? publishers = null)
+    {
+        var wanted = exeNames.Select(ExeNames.Strip).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var list = new List<Process>();
         foreach (var p in Process.GetProcesses())
         {
             bool match;
-            try { match = wanted.Contains(p.ProcessName); }
+            try
+            {
+                match = wanted.Contains(p.ProcessName) && ProcessMatch.Matches(
+                    ProcessMatch.Capture(
+                        p,
+                        includePath: pathPrefixes?.Any() == true || publishers?.Any() == true,
+                        includePublisher: publishers?.Any() == true),
+                    exeNames,
+                    pathPrefixes,
+                    publishers);
+            }
             catch { match = false; /* exited mid-enumeration */ }
 
             if (match) list.Add(p);
@@ -39,32 +82,55 @@ public static class ProcessManager
     public static bool IsRunning(ResolvedApp app, ProcessSnapshot? snapshot = null) =>
         app.Shutdown == ShutdownStrategy.StopServiceOnly && app.ServiceNames.Length > 0
             ? app.ServiceNames.Any(ServiceManager.IsRunning)
-            : (snapshot ?? ProcessSnapshot.Take()).ContainsAny(app.ProcessNames);
+            : (app.Shutdown == ShutdownStrategy.StopServiceThenKill &&
+               app.ServiceNames.Any(ServiceManager.IsRunning))
+              || (snapshot ?? ProcessSnapshot.Take(new[] { app })).ContainsAny(
+                  app.ProcessNames,
+                  app.ProcessPathPrefixes,
+                  app.ProcessPublishers);
+
+    private static bool AreProcessesRunning(ResolvedApp app, ProcessSnapshot? snapshot = null) =>
+        (snapshot ?? ProcessSnapshot.Take(new[] { app })).ContainsAny(
+            app.ProcessNames,
+            app.ProcessPathPrefixes,
+            app.ProcessPublishers);
 
     /// <summary>
     /// Turn an app on: the reverse of <see cref="Stop"/>. Service-stop
     /// strategies get their services started first, since the UI usually
     /// needs its watchdog service to work.
     /// </summary>
-    public static void Start(ResolvedApp app, Action<string>? log = null)
+    public static bool Start(ResolvedApp app, Action<string>? log = null) =>
+        Start(app, log, StartupVerificationTimeout);
+
+    internal static bool Start(
+        ResolvedApp app,
+        Action<string>? log,
+        TimeSpan startupVerificationTimeout)
     {
         var usesServices = app.Shutdown is ShutdownStrategy.StopServiceOnly or ShutdownStrategy.StopServiceThenKill;
-        if (usesServices && app.ServiceNames.Length > 0 && !TryHelper(app, HelperProtocol.StartServices, log))
-            ServiceManager.StartMany(app.ServiceNames, log);
+        var servicesOk = true;
+        if (usesServices && app.ServiceNames.Length > 0)
+        {
+            if (!TryHelper(app, HelperProtocol.StartServices, log))
+                ServiceManager.StartMany(app.ServiceNames, log);
+            servicesOk = app.ServiceNames.All(ServiceManager.IsRunning);
+        }
 
         // Service-only apps normally have nothing to launch.
         if (app.Shutdown == ShutdownStrategy.StopServiceOnly && string.IsNullOrWhiteSpace(app.LaunchPath))
-            return;
+            return servicesOk;
 
-        Launch(app);
+        if (!Launch(app)) return false;
+        return WaitForRunningProcesses(app, startupVerificationTimeout) && servicesOk;
     }
 
-    public static void Launch(ResolvedApp app)
+    public static bool Launch(ResolvedApp app)
     {
         if (string.IsNullOrWhiteSpace(app.LaunchPath))
         {
             Logger.Warn($"No LaunchPath for {app.DisplayName}; cannot start.");
-            return;
+            return false;
         }
 
         var psi = new ProcessStartInfo
@@ -75,8 +141,16 @@ public static class ProcessManager
             WorkingDirectory = Path.GetDirectoryName(app.LaunchPath) ?? string.Empty
         };
 
-        try { Process.Start(psi); }
-        catch (Exception ex) { Logger.Error($"Launch failed for {app.DisplayName} ({app.LaunchPath})", ex); }
+        try
+        {
+            using var process = Process.Start(psi);
+            return process is not null;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Launch failed for {app.DisplayName} ({app.LaunchPath})", ex);
+            return false;
+        }
     }
 
     /// <summary>
@@ -84,7 +158,7 @@ public static class ProcessManager
     /// optional callback and swallows per-process exceptions so a single bad
     /// process doesn't abort a profile apply.
     /// </summary>
-    public static void Stop(ResolvedApp app, Action<string>? log = null)
+    public static bool Stop(ResolvedApp app, Action<string>? log = null)
     {
         StopLocally(app, log);
 
@@ -92,45 +166,36 @@ public static class ProcessManager
         // timed out) is the helper's job, if it may act for this app.
         if (CanUseHelper(app) && IsRunning(app))
             TryHelper(app, HelperProtocol.KillProcesses, log);
+
+        var stopped = !IsRunning(app);
+        if (!stopped) log?.Invoke($"{app.DisplayName}: still running after stop");
+        return stopped;
     }
 
-    private static void StopLocally(ResolvedApp app, Action<string>? log)
+    private static bool StopLocally(ResolvedApp app, Action<string>? log)
     {
-        switch (app.Shutdown)
+        return app.Shutdown switch
         {
-            case ShutdownStrategy.Command:
-                StopViaCommand(app, log);
-                // Some apps (Steam) take a few seconds to settle; if anything
-                // remains, fall through to a kill tree as a safety net.
-                if (WaitForExit(app, 5000)) return;
-                log?.Invoke($"{app.DisplayName} did not exit after command; killing tree");
-                KillTree(app, log);
-                break;
-
-            case ShutdownStrategy.StopServiceOnly:
-                StopServices(app, log);
-                break;
-
-            case ShutdownStrategy.StopServiceThenKill:
-                StopServices(app, log);
-                KillTree(app, log);
-                break;
-
-            case ShutdownStrategy.KillTree:
-                KillTree(app, log);
-                break;
-
-            case ShutdownStrategy.Graceful:
-            default:
-                Graceful(app, log);
-                break;
-        }
+            ShutdownStrategy.Command => StopViaCommand(app, log),
+            ShutdownStrategy.StopServiceOnly => StopServices(app, log),
+            ShutdownStrategy.StopServiceThenKill => StopServiceThenKill(app, log),
+            ShutdownStrategy.KillTree => KillTree(app, log),
+            _ => Graceful(app, log)
+        };
     }
 
-    private static void StopServices(ResolvedApp app, Action<string>? log)
+    private static bool StopServices(ResolvedApp app, Action<string>? log)
     {
         if (!TryHelper(app, HelperProtocol.StopServices, log))
             ServiceManager.StopMany(app.ServiceNames, log);
+        return app.ServiceNames.All(name => !ServiceManager.IsRunning(name));
+    }
+
+    private static bool StopServiceThenKill(ResolvedApp app, Action<string>? log)
+    {
+        var servicesStopped = StopServices(app, log);
+        var processesStopped = KillTree(app, log);
+        return servicesStopped && processesStopped;
     }
 
     /// <summary>
@@ -158,13 +223,12 @@ public static class ProcessManager
         return response.Ok;
     }
 
-    private static void StopViaCommand(ResolvedApp app, Action<string>? log)
+    private static bool StopViaCommand(ResolvedApp app, Action<string>? log)
     {
         if (string.IsNullOrWhiteSpace(app.LaunchPath) || string.IsNullOrWhiteSpace(app.ShutdownCommand))
         {
             log?.Invoke($"{app.DisplayName}: command shutdown but no LaunchPath/ShutdownCommand; falling back to kill tree");
-            KillTree(app, log);
-            return;
+            return KillTree(app, log);
         }
 
         try
@@ -184,6 +248,10 @@ public static class ProcessManager
         {
             log?.Invoke($"{app.DisplayName}: shutdown command failed: {ex.Message}");
         }
+
+        if (WaitForExit(app, 5000)) return true;
+        log?.Invoke($"{app.DisplayName} did not exit after command; killing tree");
+        return KillTree(app, log);
     }
 
     /// <summary>
@@ -191,10 +259,10 @@ public static class ProcessManager
     /// then kill whatever is left. If nothing could be asked to close there
     /// is nothing to wait for, so kill straight away.
     /// </summary>
-    private static void Graceful(ResolvedApp app, Action<string>? log)
+    private static bool Graceful(ResolvedApp app, Action<string>? log)
     {
         var posted = 0;
-        var procs = FindRunning(app.ProcessNames);
+        var procs = FindRunning(app);
         foreach (var p in procs)
         {
             try { posted += WindowCloser.PostClose(p.Id); }
@@ -209,21 +277,22 @@ public static class ProcessManager
         else
         {
             log?.Invoke($"{app.DisplayName}: sent WM_CLOSE to {posted} window(s); waiting up to {app.GracefulTimeoutMs} ms");
-            if (WaitForExit(app, app.GracefulTimeoutMs)) return;
+            if (WaitForExit(app, app.GracefulTimeoutMs)) return true;
             log?.Invoke($"{app.DisplayName}: still running after {app.GracefulTimeoutMs} ms; killing tree");
         }
-        KillTree(app, log);
+        return KillTree(app, log);
     }
 
-    private static void KillTree(ResolvedApp app, Action<string>? log)
+    private static bool KillTree(ResolvedApp app, Action<string>? log)
     {
-        var procs = FindRunning(app.ProcessNames);
+        var procs = FindRunning(app);
         foreach (var p in procs)
         {
             try { p.Kill(entireProcessTree: true); }
             catch (Exception ex) { log?.Invoke($"{app.DisplayName} kill failed (PID {p.Id}): {ex.Message}"); }
             finally { p.Dispose(); }
         }
+        return WaitForExit(app, 5000);
     }
 
     private static bool WaitForExit(ResolvedApp app, int timeoutMs)
@@ -231,9 +300,24 @@ public static class ProcessManager
         var deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
         {
-            if (!IsRunning(app.ProcessNames)) return true;
+            if (!AreProcessesRunning(app)) return true;
             Thread.Sleep(200);
         }
-        return !IsRunning(app.ProcessNames);
+        return !AreProcessesRunning(app);
+    }
+
+    private static bool WaitForRunningProcesses(ResolvedApp app, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (AreProcessesRunning(app))
+            {
+                return true;
+            }
+            Thread.Sleep(200);
+        }
+
+        return AreProcessesRunning(app);
     }
 }

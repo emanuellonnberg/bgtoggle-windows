@@ -8,18 +8,23 @@ public class AppEditor : Form
 {
     private readonly List<AppDefinition> _apps;
     private readonly List<Recipe> _recipes;
+    private readonly Dictionary<string, string> _renames =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ListBox _appList;
     private readonly Panel _editPanel;
     private readonly TextBox _idBox, _nameBox, _exeBox, _launchPathBox, _launchArgsBox, _autostartKeyBox;
     private readonly ComboBox _recipeCombo, _autostartCombo, _killCombo;
+    private readonly TextBox _trustedPathsBox, _trustedPublishersBox;
     private readonly NumericUpDown _gracefulMs;
     private readonly Button _addRecipeBtn, _addCustomBtn, _removeBtn;
+    private readonly Button _captureIdentityBtn;
 
     private int _currentIndex = -1;
     private bool _suppressFieldEvents;
 
     public IReadOnlyList<AppDefinition> Result => _apps;
+    public IReadOnlyDictionary<string, string> Renames => _renames;
 
     public AppEditor(IEnumerable<AppDefinition> apps, IReadOnlyList<Recipe> recipes)
     {
@@ -80,11 +85,46 @@ public class AppEditor : Form
         L("Launch args:");          _launchArgsBox = T();
         L("Kill method (legacy):"); _killCombo = C(Enum.GetNames<KillMethod>());
         L("Graceful timeout ms:");  _gracefulMs = new NumericUpDown { Left = lblW, Top = y, Width = 120, Minimum = 0, Maximum = 60000, Increment = 500 }; _editPanel.Controls.Add(_gracefulMs); y += 32;
-        L("Autostart:");            _autostartCombo = C(Enum.GetNames<AutostartMethod>());
+        L("Autostart:");            _autostartCombo = C(new[] { "(recipe default)" }.Concat(Enum.GetNames<AutostartMethod>()));
         L("Autostart key:");        _autostartKeyBox = T();
+        L("Trusted paths:");        _trustedPathsBox = T();
+        L("Trusted publishers:");   _trustedPublishersBox = T();
+        var identityHint = new Label
+        {
+            Left = lblW,
+            Top = y,
+            Width = fieldW,
+            Height = 36,
+            ForeColor = Color.Gray,
+            Text = "Separate multiple paths or publishers with ';'. Capture from a running process when possible."
+        };
+        _editPanel.Controls.Add(identityHint);
+        y += 40;
+        _captureIdentityBtn = new Button
+        {
+            Left = lblW,
+            Top = y,
+            Width = 190,
+            Text = "Capture running identity"
+        };
+        _captureIdentityBtn.Click += (_, _) => CaptureIdentity();
+        _editPanel.Controls.Add(_captureIdentityBtn);
+        y += 36;
 
         // Wire change handlers — apply edits to current app immediately.
-        _idBox.TextChanged += (_, _) => UpdateField(a => a with { Id = _idBox.Text.Trim() });
+        _idBox.TextChanged += (_, _) =>
+        {
+            if (_suppressFieldEvents || _currentIndex < 0) return;
+            var oldId = _apps[_currentIndex].Id;
+            var newId = _idBox.Text.Trim();
+            if (!string.Equals(oldId, newId, StringComparison.OrdinalIgnoreCase))
+            {
+                var originalId = _renames.FirstOrDefault(p =>
+                    string.Equals(p.Value, oldId, StringComparison.OrdinalIgnoreCase)).Key;
+                _renames[originalId ?? oldId] = newId;
+            }
+            UpdateField(a => a with { Id = newId });
+        };
         _nameBox.TextChanged += (_, _) => UpdateField(a => a with { DisplayName = _nameBox.Text });
         _recipeCombo.SelectedIndexChanged += (_, _) =>
         {
@@ -96,8 +136,26 @@ public class AppEditor : Form
         _launchArgsBox.TextChanged += (_, _) => UpdateField(a => a with { LaunchArgs = NullIfEmpty(_launchArgsBox.Text) });
         _killCombo.SelectedIndexChanged += (_, _) => UpdateField(a => a with { KillMethod = Enum.Parse<KillMethod>((string)_killCombo.SelectedItem!) });
         _gracefulMs.ValueChanged += (_, _) => UpdateField(a => a with { GracefulTimeoutMs = (int)_gracefulMs.Value });
-        _autostartCombo.SelectedIndexChanged += (_, _) => UpdateField(a => a with { Autostart = Enum.Parse<AutostartMethod>((string)_autostartCombo.SelectedItem!) });
+        _autostartCombo.SelectedIndexChanged += (_, _) =>
+        {
+            var selected = (string)_autostartCombo.SelectedItem!;
+            UpdateField(a => a with
+            {
+                Autostart = selected == "(recipe default)"
+                    ? AutostartMethod.None
+                    : Enum.Parse<AutostartMethod>(selected),
+                UseRecipeAutostart = selected == "(recipe default)"
+            });
+        };
         _autostartKeyBox.TextChanged += (_, _) => UpdateField(a => a with { AutostartKey = NullIfEmpty(_autostartKeyBox.Text) });
+        _trustedPathsBox.TextChanged += (_, _) => UpdateField(a => a with
+        {
+            TrustedProcessPathPrefixes = SplitValues(_trustedPathsBox.Text)
+        });
+        _trustedPublishersBox.TextChanged += (_, _) => UpdateField(a => a with
+        {
+            TrustedProcessPublishers = SplitValues(_trustedPublishersBox.Text)
+        });
 
         split.Panel2.Controls.Add(_editPanel);
 
@@ -150,15 +208,21 @@ public class AppEditor : Form
         _launchArgsBox.Text = a.LaunchArgs ?? "";
         _killCombo.SelectedItem = a.KillMethod.ToString();
         _gracefulMs.Value = Math.Max(_gracefulMs.Minimum, Math.Min(_gracefulMs.Maximum, a.GracefulTimeoutMs));
-        _autostartCombo.SelectedItem = a.Autostart.ToString();
+        _autostartCombo.SelectedItem =
+            a.UseRecipeAutostart && a.Autostart == AutostartMethod.None
+                ? "(recipe default)"
+                : a.Autostart.ToString();
         _autostartKeyBox.Text = a.AutostartKey ?? "";
+        _trustedPathsBox.Text = string.Join("; ", a.TrustedProcessPathPrefixes ?? Array.Empty<string>());
+        _trustedPublishersBox.Text = string.Join("; ", a.TrustedProcessPublishers ?? Array.Empty<string>());
         _suppressFieldEvents = false;
     }
 
     private void ClearFields()
     {
         _suppressFieldEvents = true;
-        _idBox.Text = _nameBox.Text = _exeBox.Text = _launchPathBox.Text = _launchArgsBox.Text = _autostartKeyBox.Text = "";
+        _idBox.Text = _nameBox.Text = _exeBox.Text = _launchPathBox.Text = _launchArgsBox.Text =
+            _autostartKeyBox.Text = _trustedPathsBox.Text = _trustedPublishersBox.Text = "";
         _recipeCombo.SelectedItem = "(none)";
         _killCombo.SelectedIndex = 0;
         _autostartCombo.SelectedIndex = 0;
@@ -217,6 +281,93 @@ public class AppEditor : Form
         var next = Math.Min(_currentIndex, _apps.Count - 1);
         ReloadAppList(next);
     }
+
+    private static string[]? SplitValues(string value)
+    {
+        var values = value.Split(
+                ';',
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return values.Length > 0 ? values : null;
+    }
+
+    private void CaptureIdentity()
+    {
+        if (_currentIndex < 0) return;
+        var app = _apps[_currentIndex];
+        var resolved = AppResolver.Resolve(app);
+        var candidates = ProcessManager.FindRunningIdentities(resolved.ProcessNames)
+            .Where(candidate => !string.IsNullOrWhiteSpace(candidate.ExecutablePath))
+            .ToList();
+        if (candidates.Count == 0)
+        {
+            MessageBox.Show(
+                $"No readable running process was found for {app.DisplayName}.",
+                "BgToggle — capture identity",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        var selected = candidates.Count == 1
+            ? candidates[0]
+            : PickIdentity(candidates);
+        if (selected?.ExecutablePath is null) return;
+
+        var directory = Path.GetDirectoryName(selected.ExecutablePath);
+        var paths = (app.TrustedProcessPathPrefixes ?? Array.Empty<string>())
+            .Concat(directory is null ? Array.Empty<string>() : new[] { directory })
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var publishers = (app.TrustedProcessPublishers ?? Array.Empty<string>())
+            .Concat(selected.Publisher is null ? Array.Empty<string>() : new[] { selected.Publisher })
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        _apps[_currentIndex] = app with
+        {
+            TrustedProcessPathPrefixes = paths,
+            TrustedProcessPublishers = publishers
+        };
+        OnAppSelected();
+    }
+
+    private static ProcessIdentity? PickIdentity(IReadOnlyList<ProcessIdentity> candidates)
+    {
+        using var dialog = new Form
+        {
+            Text = "Select process identity",
+            Width = 720,
+            Height = 360,
+            StartPosition = FormStartPosition.CenterParent
+        };
+        var list = new ListBox { Dock = DockStyle.Fill, DisplayMember = nameof(IdentityItem.Label) };
+        foreach (var candidate in candidates)
+            list.Items.Add(new IdentityItem(
+                candidate,
+                $"PID {candidate.Pid}: {candidate.ExecutablePath}" +
+                (candidate.Publisher is null ? "" : $" ({candidate.Publisher})")));
+        var ok = new Button { Text = "Use selected", DialogResult = DialogResult.OK, Width = 110 };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 80 };
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 48,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(8)
+        };
+        buttons.Controls.Add(ok);
+        buttons.Controls.Add(cancel);
+        dialog.Controls.Add(list);
+        dialog.Controls.Add(buttons);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
+        return dialog.ShowDialog() == DialogResult.OK
+            ? (list.SelectedItem as IdentityItem)?.Identity
+            : null;
+    }
+
+    private sealed record IdentityItem(ProcessIdentity Identity, string Label);
 
     private sealed class RecipePickDialog : Form
     {

@@ -16,7 +16,16 @@ public sealed class SystemHelperActions : IHelperActions
         var list = new List<RunningProcess>();
         foreach (var p in Process.GetProcesses())
         {
-            try { list.Add(new RunningProcess(p.Id, p.SessionId, p.ProcessName)); }
+            try
+            {
+                var identity = ProcessMatch.Capture(p, includePublisher: true);
+                list.Add(new RunningProcess(
+                    identity.Pid,
+                    identity.SessionId,
+                    identity.Name,
+                    identity.ExecutablePath,
+                    identity.Publisher));
+            }
             catch { /* exited mid-enumeration */ }
             finally { p.Dispose(); }
         }
@@ -32,7 +41,10 @@ public sealed class SystemHelperActions : IHelperActions
     {
         using var p = Process.GetProcessById(target.Pid);
         if (!string.Equals(ExeNames.Strip(p.ProcessName), ExeNames.Strip(target.Name), StringComparison.OrdinalIgnoreCase)
-            || p.SessionId != target.SessionId)
+            || p.SessionId != target.SessionId
+            || (target.ExecutablePath is not null
+                && !string.Equals(ProcessMatch.Capture(p).ExecutablePath, target.ExecutablePath,
+                    StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException($"PID {target.Pid} is no longer {target.Name} in session {target.SessionId}");
         }

@@ -21,7 +21,9 @@ Top-level `_comment` and `$schema` are ignored. `ReadCommentHandling = Skip` and
 |---|---|---|---|
 | `id` | string | yes | Stable identifier. Lowercase, kebab-case (`razer-synapse`, `adobe-creative-cloud`). Used as the `recipeId` reference in user configs and as the `AppDefinition.Id` when scanned. |
 | `displayName` | string | yes | Human-readable name shown in the tray menu and scan dialog. |
-| `processNames` | string[] | yes | One or more process names (case-insensitive, with or without `.exe`). Match is by `Process.GetProcessesByName`. Include all helpers and watchdog processes that should die together. |
+| `processNames` | string[] | yes | One or more process names (case-insensitive, with or without `.exe`). Each name is matched across the process snapshot, then checked against any path or publisher constraints. Include all helpers and watchdog processes that should die together. |
+| `processPathPrefixes` | string[] | no | Trusted install-directory prefixes. A same-name process matches only if its executable is under one of these paths, or its publisher matches `processPublishers`. Supports `%ENVVAR%` values. |
+| `processPublishers` | string[] | no | Trusted `FileVersionInfo.CompanyName` values. This is an alternative identity constraint to `processPathPrefixes`. |
 | `defaultLaunchPath` | string | no | Full path to launch the app. Supports `%ENVVAR%` expansion (e.g. `%LOCALAPPDATA%\Discord\Update.exe`). Skip if the app cannot be programmatically started. |
 | `defaultLaunchArgs` | string | no | Default arguments for the launch command. Discord uses `--processStart Discord.exe`; OneDrive uses `/background`. |
 | `shutdown` | enum | yes | One of `graceful`, `killTree`, `command`, `stopServiceOnly`, `stopServiceThenKill`. See below. |
@@ -42,7 +44,11 @@ Use for apps that exit cleanly when their main window is closed: Dropbox, Greens
 
 ### `killTree`
 
-`Process.Kill(entireProcessTree: true)` for every matched process. No graceful step.
+`Process.Kill(entireProcessTree: true)` for every matched process, then waits briefly for them to disappear. No graceful step is attempted first.
+
+For recipes with `processPathPrefixes` or `processPublishers`, matching fails
+closed when the process identity cannot be read. BgToggle will not kill an
+unverified same-name process.
 
 Use for:
 - **Tray-trap apps** that hide instead of exiting: Discord, Slack, Teams, Telegram, EarTrumpet, Notion.
@@ -91,8 +97,16 @@ A user's [`AppDefinition`](../Models.cs) may set `recipeId` plus optional overri
 | `LaunchArgs` | AppDefinition wins | `recipe.defaultLaunchArgs` |
 | `Shutdown` strategy | always recipe (AppDef has the legacy `KillMethod` for recipe-less entries) | derived from legacy `KillMethod` if no recipe |
 | `ServiceNames` | always recipe | empty if no recipe |
-| `Autostart` | AppDefinition wins (when not `None`) | first entry in `recipe.autostartHints` |
+| `Autostart` | AppDefinition wins when set | first entry in `recipe.autostartHints` when `useRecipeAutostart` is `true` |
 | `RequiresAdmin` | always recipe | `false` |
 | `Notes` | always recipe | `null` |
 
 This means: ship recipes that are correct for the default install, and let users override `LaunchPath` / `Autostart` / `LaunchArgs` for their machine. Don't ship machine-specific paths in recipes.
+
+Set `useRecipeAutostart: false` together with `autostart: "none"` to explicitly
+opt out of a recipe's autostart hint. Existing configurations that omit the
+field keep inheriting recipe defaults.
+
+When a recipe has a `.exe` `defaultLaunchPath`, BgToggle also derives its
+directory as a trusted process-path prefix. Explicit `processPathPrefixes`
+and a user launch-path override are additive.
