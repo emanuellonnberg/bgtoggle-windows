@@ -88,6 +88,21 @@ dotnet build
 dotnet run
 ```
 
+## Command line
+
+While the tray app is running, the same executable can query or control it:
+
+```text
+BgToggle.exe status [--json]
+BgToggle.exe list profiles [--json]
+BgToggle.exe list apps [--json]
+BgToggle.exe apply <profile> --yes [--json]
+```
+
+Profile changes require `--yes` as explicit confirmation. Commands talk only
+to the running BgToggle instance through a same-user, executable-verified
+local pipe; they do not connect directly to the privileged helper.
+
 To build the installer locally (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```

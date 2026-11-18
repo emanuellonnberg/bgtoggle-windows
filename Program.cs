@@ -3,20 +3,23 @@ namespace BgToggle;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
+        if (TrayCli.TryParse(args, out var command))
+            return await TrayCli.RunAsync(command);
+
         var startup = StartupArgs.Parse(args);
         if (startup.UninstallCleanup)
         {
             UninstallCleanup();
-            return;
+            return ExitCode.Success;
         }
         if (startup.FirstRun && startup.StartAtLogon is bool atLogon)
         {
             try { TrayAutostart.Set(atLogon, Application.ExecutablePath); }
             catch (Exception ex) { Logger.Error("Setting start-at-logon failed", ex); }
         }
-        if (startup.ExitAfterSetup) return;
+        if (startup.ExitAfterSetup) return ExitCode.Success;
 
         // Single-instance lock. Global\ prefix so it works across user
         // sessions (e.g. RDP); user-name suffix scopes it per-user so two
@@ -41,7 +44,7 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             MessageBox.Show("BgToggle is already running (check the system tray).",
                 "BgToggle", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            return ExitCode.Success;
         }
 
         Logger.Prune();
@@ -76,6 +79,7 @@ internal static class Program
         {
             Logger.Info("BgToggle exiting");
         }
+        return ExitCode.Success;
     }
 
     /// <summary>

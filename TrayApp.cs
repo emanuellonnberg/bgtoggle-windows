@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace BgToggle;
 
 public class TrayApp : ApplicationContext
@@ -11,6 +13,8 @@ public class TrayApp : ApplicationContext
     private readonly TriggerCoordinator _triggerCoordinator = new();
     private readonly OperationHistory _history = new();
     private readonly ProfileUndoTracker _undo = new();
+    private readonly Control _controlDispatcher = new();
+    private TrayControlServer? _controlServer;
 
     public TrayApp()
     {
@@ -33,6 +37,9 @@ public class TrayApp : ApplicationContext
 
         ProcessManager.Helper = new HelperClient(HelperProtocol.PipeName,
             () => ServiceManager.ProcessId(HelperProtocol.ServiceName));
+        _controlDispatcher.CreateControl();
+        _controlServer = new TrayControlServer(DispatchControlRequest);
+        _controlServer.Start();
 
         _hotkeys = new HotkeyManager();
         RebuildMenu();
@@ -322,7 +329,10 @@ public class TrayApp : ApplicationContext
     }
 
     private void ApplyProfile(Profile profile) =>
-        ApplyProfile(profile, isTriggerDriven: false);
+        _ = ApplyProfileAsync(profile, isTriggerDriven: false);
+
+    private void ApplyProfile(Profile profile, bool isTriggerDriven) =>
+        _ = ApplyProfileAsync(profile, isTriggerDriven);
 
     // Applies and toggles run off the UI thread: graceful waits and service
     // stops can take tens of seconds, which used to freeze the tray, hotkeys
@@ -332,11 +342,12 @@ public class TrayApp : ApplicationContext
     private (string ProfileName, bool IsTriggerDriven, bool IsUndo)? _queued;
     private string? _applyingProfileName;
 
-    private async void ApplyProfile(
+    private async Task<ProfileApplyResult?> ApplyProfileAsync(
         Profile profile,
         bool isTriggerDriven,
         DiffResult? precomputedDiff = null,
-        bool isUndo = false)
+        bool isUndo = false,
+        bool bypassConfirmation = false)
     {
         if (_busy)
         {
@@ -347,11 +358,11 @@ public class TrayApp : ApplicationContext
                     "BgToggle",
                     "Wait for the current operation before applying this preview.",
                     ToolTipIcon.Info);
-                return;
+                return null;
             }
             Logger.Info($"Busy; queued profile '{profile.Name}'");
             _queued = (profile.Name, isTriggerDriven, isUndo);
-            return;
+            return null;
         }
 
         // Busy from here on: the confirm dialog pumps messages, so a hotkey
@@ -365,14 +376,17 @@ public class TrayApp : ApplicationContext
 
             // Trigger-driven applies skip the confirm dialog — the user is in a
             // game and can't see / click a UAC-style prompt under fullscreen.
-            if (!isTriggerDriven && _config.ConfirmLargeDiffs && changes >= _config.LargeDiffConfirmThreshold)
+            if (!bypassConfirmation &&
+                !isTriggerDriven &&
+                _config.ConfirmLargeDiffs &&
+                changes >= _config.LargeDiffConfirmThreshold)
             {
                 var summary = BuildDiffSummary(diff);
                 var ok = MessageBox.Show(
                     $"Applying \"{profile.Name}\" will make {changes} changes:\n\n{summary}\n\nContinue?",
                     "BgToggle — confirm profile apply",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (ok != DialogResult.Yes) return;
+                if (ok != DialogResult.Yes) return null;
             }
 
             // Record the in-flight target separately so trigger restoration
@@ -400,6 +414,7 @@ public class TrayApp : ApplicationContext
                 _icon.ShowBalloonTip(5000, "BgToggle",
                     $"Profile partially applied: {profile.Name}\nFailed: {failed}", ToolTipIcon.Warning);
             }
+            return result;
         }
         catch (Exception ex)
         {
@@ -415,6 +430,7 @@ public class TrayApp : ApplicationContext
                     ShouldRun: true,
                     CanRetry: false));
             _icon.ShowBalloonTip(3000, "BgToggle", $"Apply failed: {ex.Message}", ToolTipIcon.Error);
+            return null;
         }
         finally
         {
@@ -438,7 +454,10 @@ public class TrayApp : ApplicationContext
             Logger.Warn($"Queued profile '{next.ProfileName}' no longer exists; skipping");
             return;
         }
-        ApplyProfile(profile, next.IsTriggerDriven, isUndo: next.IsUndo);
+        _ = ApplyProfileAsync(
+            profile,
+            next.IsTriggerDriven,
+            isUndo: next.IsUndo);
     }
 
     private static string BuildDiffSummary(DiffResult diff)
@@ -538,7 +557,10 @@ public class TrayApp : ApplicationContext
             return;
         }
 
-        ApplyProfile(profile, isTriggerDriven: false, preview.Diff);
+        _ = ApplyProfileAsync(
+            profile,
+            isTriggerDriven: false,
+            precomputedDiff: preview.Diff);
     }
 
     private void UndoProfile(string profileName)
@@ -551,7 +573,7 @@ public class TrayApp : ApplicationContext
             RebuildMenu();
             return;
         }
-        ApplyProfile(profile, isTriggerDriven: false, isUndo: true);
+        _ = ApplyProfileAsync(profile, isTriggerDriven: false, isUndo: true);
     }
 
     private void ShowOperationHistory()
@@ -666,6 +688,161 @@ public class TrayApp : ApplicationContext
         _history.Add(entry);
         RebuildMenu();
     }
+
+    private Task<TrayControlResponse> DispatchControlRequest(TrayControlRequest request)
+    {
+        var completion = new TaskCompletionSource<TrayControlResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_controlDispatcher.IsDisposed)
+        {
+            completion.SetResult(new TrayControlResponse(
+                TrayControlProtocol.Version,
+                false,
+                ExitCode.NotRunning,
+                Error: "BgToggle is shutting down."));
+            return completion.Task;
+        }
+
+        try
+        {
+            _controlDispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    completion.TrySetResult(await HandleControlRequest(request));
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("Control command failed", ex);
+                    completion.TrySetResult(new TrayControlResponse(
+                        TrayControlProtocol.Version,
+                        false,
+                        ExitCode.GeneralError,
+                        Error: ex.Message));
+                }
+            });
+        }
+        catch (ObjectDisposedException ex)
+        {
+            completion.TrySetException(ex);
+        }
+        return completion.Task;
+    }
+
+    private async Task<TrayControlResponse> HandleControlRequest(TrayControlRequest request)
+    {
+        if (request.Protocol != TrayControlProtocol.Version)
+            return ControlFailure(ExitCode.InvalidCommand, "unsupported control protocol");
+
+        return request.Command switch
+        {
+            "status" => ControlSuccess(BuildStatusOutput(request.Json)),
+            "listProfiles" => ControlSuccess(BuildProfilesOutput(request.Json)),
+            "listApps" => ControlSuccess(BuildAppsOutput(request.Json)),
+            "applyProfile" => await ApplyControlProfile(request),
+            _ => ControlFailure(
+                ExitCode.InvalidCommand,
+                $"unknown command '{request.Command}'. Run `BgToggle.exe help` for usage.")
+        };
+    }
+
+    private string BuildStatusOutput(bool json)
+    {
+        var status = new
+        {
+            version = typeof(Program).Assembly.GetName().Version?.ToString(3),
+            activeProfile = _config.ActiveProfile,
+            applyingProfile = _applyingProfileName,
+            busy = _busy,
+            helper = ProcessManager.Helper?.Status.ToString()
+        };
+        return json
+            ? JsonSerializer.Serialize(status, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            : $"Version: {status.version}\nActive profile: {status.activeProfile ?? "(none)"}\n" +
+              $"Applying: {status.applyingProfile ?? "(none)"}\nHelper: {status.helper ?? "unknown"}";
+    }
+
+    private string BuildProfilesOutput(bool json)
+    {
+        var profiles = _config.Profiles.Select(profile => new
+        {
+            name = profile.Name,
+            active = string.Equals(
+                profile.Name,
+                _config.ActiveProfile,
+                StringComparison.OrdinalIgnoreCase),
+            appCount = profile.AllApps ? _config.Apps.Count : profile.AppIds.Count,
+            allApps = profile.AllApps
+        }).ToList();
+        return json
+            ? JsonSerializer.Serialize(profiles, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            : string.Join(
+                Environment.NewLine,
+                profiles.Select(p => $"{(p.active ? "*" : " ")} {p.name} ({p.appCount} apps)"));
+    }
+
+    private string BuildAppsOutput(bool json)
+    {
+        var snapshot = ProcessSnapshot.Take(_config.Apps.Select(AppResolver.Resolve));
+        var apps = _config.Apps.Select(AppResolver.Resolve).Select(app => new
+        {
+            id = app.Id,
+            name = app.DisplayName,
+            running = ProcessManager.IsRunning(app, snapshot),
+            requiresAdmin = app.RequiresAdmin,
+            recipe = app.RecipeId
+        }).ToList();
+        return json
+            ? JsonSerializer.Serialize(apps, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            : string.Join(
+                Environment.NewLine,
+                apps.Select(a => $"{(a.running ? "*" : " ")} {a.id} — {a.name}"));
+    }
+
+    private async Task<TrayControlResponse> ApplyControlProfile(TrayControlRequest request)
+    {
+        if (!request.Confirmed)
+            return ControlFailure(
+                ExitCode.ConfirmationRequired,
+                "Profile changes require --yes.");
+
+        var profile = _config.Profiles.FirstOrDefault(p =>
+            string.Equals(
+                p.Name,
+                request.Target,
+                StringComparison.OrdinalIgnoreCase));
+        if (profile is null)
+            return ControlFailure(
+                ExitCode.InvalidCommand,
+                $"Profile '{request.Target}' was not found.");
+
+        var result = await ApplyProfileAsync(
+            profile,
+            isTriggerDriven: false,
+            bypassConfirmation: true);
+        if (result is null)
+            return ControlFailure(
+                _busy ? ExitCode.GeneralError : ExitCode.NotRunning,
+                $"Profile '{profile.Name}' was not applied.");
+        if (!result.Success)
+            return ControlFailure(
+                ExitCode.GeneralError,
+                $"Profile '{profile.Name}' partially failed: " +
+                string.Join(", ", result.Failures.Select(f => f.App.DisplayName)));
+
+        var payload = request.Json
+            ? JsonSerializer.Serialize(
+                new { profile = profile.Name, applied = true, operations = result.Apps.Count },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            : $"Profile applied: {profile.Name}";
+        return ControlSuccess(payload);
+    }
+
+    private static TrayControlResponse ControlSuccess(string output) =>
+        new(TrayControlProtocol.Version, true, ExitCode.Success, output);
+
+    private static TrayControlResponse ControlFailure(int exitCode, string error) =>
+        new(TrayControlProtocol.Version, false, exitCode, Error: error);
 
     private void RunScanner()
     {
@@ -929,6 +1106,8 @@ public class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        _controlServer?.Dispose();
+        _controlDispatcher.Dispose();
         _icon.Visible = false;
         var ico = _icon.Icon;
         _icon.Dispose();
