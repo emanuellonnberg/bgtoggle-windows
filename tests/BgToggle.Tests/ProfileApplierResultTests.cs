@@ -33,6 +33,25 @@ public class ProfileApplierResultTests
     }
 
     [Fact]
+    public void Apply_ReportsCompletedProgressForEachChangedApp()
+    {
+        var progress = new List<(int completed, int total, string message)>();
+
+        ProfileApplier.Apply(
+            new DiffResult(
+                new[] { App("start") },
+                new[] { App("stop") },
+                Array.Empty<ResolvedApp>()),
+            new FakeProfileOperations(),
+            log: null,
+            (completed, total, message) => progress.Add((completed, total, message)));
+
+        Assert.Equal(2, progress.Count);
+        Assert.Equal(new[] { 1, 2 }, progress.Select(p => p.completed));
+        Assert.All(progress, p => Assert.Equal(2, p.total));
+    }
+
+    [Fact]
     public void Apply_AutostartException_IsReported_AndProcessActionStillRuns()
     {
         var app = App("app") with

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace BgToggle;
 
 public enum PreviewAction { Start, Stop, None }
@@ -11,7 +13,8 @@ public record AppPreview(
 public record ProfilePreview(
     string ProfileName,
     DiffResult Diff,
-    IReadOnlyList<AppPreview> Apps)
+    IReadOnlyList<AppPreview> Apps,
+    string ConfigFingerprint)
 {
     public int ChangeCount => Diff.ToStart.Count + Diff.ToStop.Count;
 }
@@ -62,6 +65,14 @@ public static class ProfilePreviewBuilder
             })
             .ToList();
 
-        return new ProfilePreview(profile.Name, diff, apps);
+        var fingerprint = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(
+                    JsonSerializer.Serialize(config, ConfigStore.OptionsForValidation) +
+                    "|" +
+                    string.Join(",", diff.ToStart.Select(app => app.Id)) +
+                    "|" +
+                    string.Join(",", diff.ToStop.Select(app => app.Id)))));
+        return new ProfilePreview(profile.Name, diff, apps, fingerprint);
     }
 }

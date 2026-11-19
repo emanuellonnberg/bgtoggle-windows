@@ -27,7 +27,7 @@ public sealed class ProfilePreviewDialog : Form
         _profiles.DisplayMember = nameof(Profile.Name);
         _profiles.SelectedIndexChanged += (_, _) => Render();
 
-        var apply = new Button { Text = "Apply profile", DialogResult = DialogResult.OK, Width = 110 };
+        var apply = new Button { Text = "Apply shown changes", DialogResult = DialogResult.OK, Width = 140 };
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel, Width = 80 };
         var buttons = new FlowLayoutPanel
         {

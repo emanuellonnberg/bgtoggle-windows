@@ -65,15 +65,21 @@ public static class ProfileApplier
     /// Apply a precomputed diff, e.g. the one the user just confirmed.
     /// Touches no UI, so it is safe to run off the UI thread.
     /// </summary>
-    public static ProfileApplyResult Apply(DiffResult diff, Action<string>? log = null) =>
-        Apply(diff, SystemProfileOperations.Instance, log);
+    public static ProfileApplyResult Apply(
+        DiffResult diff,
+        Action<string>? log = null,
+        Action<int, int, string>? progress = null) =>
+        Apply(diff, SystemProfileOperations.Instance, log, progress);
 
     internal static ProfileApplyResult Apply(
         DiffResult diff,
         IProfileOperations operations,
-        Action<string>? log)
+        Action<string>? log,
+        Action<int, int, string>? progress = null)
     {
         var results = new List<AppApplyResult>();
+        var total = diff.ToStop.Count + diff.ToStart.Count;
+        var completed = 0;
 
         // Stop first so apps freeing up VRAM/RAM/audio devices do so before we
         // start the new ones.
@@ -86,6 +92,7 @@ public static class ProfileApplier
                 () => operations.DisableAutostart(app),
                 () => operations.Stop(app, log),
                 log));
+            progress?.Invoke(++completed, total, $"Stopping {app.DisplayName}");
         }
 
         foreach (var app in diff.ToStart)
@@ -97,6 +104,7 @@ public static class ProfileApplier
                 () => operations.EnableAutostart(app),
                 () => operations.Start(app, log),
                 log));
+            progress?.Invoke(++completed, total, $"Starting {app.DisplayName}");
         }
 
         return new ProfileApplyResult(results);

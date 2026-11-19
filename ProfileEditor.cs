@@ -20,6 +20,7 @@ public class ProfileEditor : Form
     private readonly CheckBox _allAppsCheck;
     private readonly Button _newBtn, _renameBtn, _deleteBtn, _saveBtn, _cancelBtn;
     private readonly Label _hint;
+    private readonly Label _validation;
 
     private int _currentIndex = -1;
     private bool _suppressItemCheck;
@@ -114,13 +115,32 @@ public class ProfileEditor : Form
         var hkHint = new Label { Left = 320, Top = 6, Width = 280, ForeColor = Color.Gray, Text = "e.g. Ctrl+Alt+1, Win+Shift+G" };
         _hotkeyBox.TextChanged += (_, _) =>
         {
-            if (_currentIndex < 0) return;
-            var p = _profiles[_currentIndex];
-            _profiles[_currentIndex] = p with { Hotkey = string.IsNullOrWhiteSpace(_hotkeyBox.Text) ? null : _hotkeyBox.Text.Trim() };
+            if (_currentIndex >= 0)
+            {
+                var p = _profiles[_currentIndex];
+                _profiles[_currentIndex] = p with { Hotkey = string.IsNullOrWhiteSpace(_hotkeyBox.Text) ? null : _hotkeyBox.Text.Trim() };
+            }
+            RefreshValidation();
         };
         hotkeyPanel.Controls.Add(hkLabel);
         hotkeyPanel.Controls.Add(_hotkeyBox);
         hotkeyPanel.Controls.Add(hkHint);
+        var recordProfile = new Button
+        {
+            Left = 320,
+            Top = 4,
+            Width = 105,
+            Text = "Record…"
+        };
+        recordProfile.Click += (_, _) =>
+        {
+            if (HotkeyRecorder.TryCapture(this, out var hotkey))
+            {
+                _hotkeyBox.Text = hotkey;
+                RefreshValidation();
+            }
+        };
+        hotkeyPanel.Controls.Add(recordProfile);
         var modeLabel = new Label { Left = 0, Top = 36, Width = 110, Text = "Hotkey action:" };
         _hotkeyModeCombo = new ComboBox
         {
@@ -140,6 +160,7 @@ public class ProfileEditor : Form
         hotkeyPanel.Controls.Add(_hotkeyModeCombo);
         var undoLabel = new Label { Left = 0, Top = 66, Width = 110, Text = "Global Undo:" };
         _undoHotkeyBox = new TextBox { Left = 110, Top = 64, Width = 200, Text = undoHotkey ?? "" };
+        _undoHotkeyBox.TextChanged += (_, _) => RefreshValidation();
         var undoHint = new Label
         {
             Left = 320,
@@ -151,11 +172,36 @@ public class ProfileEditor : Form
         hotkeyPanel.Controls.Add(undoLabel);
         hotkeyPanel.Controls.Add(_undoHotkeyBox);
         hotkeyPanel.Controls.Add(undoHint);
+        var recordUndo = new Button
+        {
+            Left = 320,
+            Top = 64,
+            Width = 105,
+            Text = "Record…"
+        };
+        recordUndo.Click += (_, _) =>
+        {
+            if (HotkeyRecorder.TryCapture(this, out var hotkey))
+            {
+                _undoHotkeyBox.Text = hotkey;
+                RefreshValidation();
+            }
+        };
+        hotkeyPanel.Controls.Add(recordUndo);
+        _validation = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 36,
+            Padding = new Padding(8, 8, 8, 0),
+            ForeColor = Color.DarkRed,
+            AutoEllipsis = true
+        };
 
         split.Panel2.Controls.Add(_appList);
         split.Panel2.Controls.Add(hotkeyPanel);
         split.Panel2.Controls.Add(_allAppsCheck);
         split.Panel2.Controls.Add(_hint);
+        split.Panel2.Controls.Add(_validation);
 
         // --- bottom: save / cancel ---
         var bottom = new FlowLayoutPanel
@@ -177,6 +223,7 @@ public class ProfileEditor : Form
         Controls.Add(bottom);
 
         ReloadProfileList(selectIndex: _profiles.Count > 0 ? 0 : -1);
+        RefreshValidation();
     }
 
     private void ReloadProfileList(int selectIndex)
@@ -208,6 +255,7 @@ public class ProfileEditor : Form
         _hotkeyModeCombo.Enabled = true;
         _suppressItemCheck = false;
         _hint.Text = $"Apps to keep running for \"{profile.Name}\":";
+        RefreshValidation();
     }
 
     private void ClearAppChecks()
@@ -220,6 +268,7 @@ public class ProfileEditor : Form
         _hotkeyModeCombo.Enabled = false;
         _suppressItemCheck = false;
         _hint.Text = "Select or create a profile.";
+        RefreshValidation();
     }
 
     private void OnAppItemCheck(object? sender, ItemCheckEventArgs e)
@@ -243,6 +292,7 @@ public class ProfileEditor : Form
         }
         _profiles.Add(new Profile(name, new HashSet<string>(), null));
         ReloadProfileList(selectIndex: _profiles.Count - 1);
+        RefreshValidation();
     }
 
     private void RenameProfile()
@@ -262,6 +312,7 @@ public class ProfileEditor : Form
         _renames[originalName ?? current.Name] = name;
         _profiles[_currentIndex] = current with { Name = name };
         ReloadProfileList(selectIndex: _currentIndex);
+        RefreshValidation();
     }
 
     private void DeleteProfile()
@@ -274,6 +325,104 @@ public class ProfileEditor : Form
         _profiles.RemoveAt(_currentIndex);
         var next = Math.Min(_currentIndex, _profiles.Count - 1);
         ReloadProfileList(selectIndex: next);
+        RefreshValidation();
+    }
+
+    private void RefreshValidation()
+    {
+        var errors = new List<string>();
+        var hotkeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var profile in _profiles)
+        {
+            if (string.IsNullOrWhiteSpace(profile.Hotkey)) continue;
+            if (!HotkeyManager.IsValidSpec(profile.Hotkey))
+                errors.Add($"'{profile.Hotkey}' is not a valid hotkey.");
+            else if (!hotkeys.TryAdd(profile.Hotkey, profile.Name))
+                errors.Add($"Hotkey '{profile.Hotkey}' is used more than once.");
+        }
+
+        var undo = UndoHotkeyResult;
+        if (undo is not null)
+        {
+            if (!HotkeyManager.IsValidSpec(undo))
+                errors.Add($"'{undo}' is not a valid Undo hotkey.");
+            else if (hotkeys.ContainsKey(undo))
+                errors.Add("Undo hotkey is already assigned to a profile.");
+        }
+
+        _validation.Text = string.Join("  ", errors);
+        _saveBtn.Enabled = errors.Count == 0;
+    }
+
+    private static class HotkeyRecorder
+    {
+        public static bool TryCapture(IWin32Window owner, out string spec)
+        {
+            var result = "";
+            using var dialog = new Form
+            {
+                Text = "Record shortcut",
+                Width = 380,
+                Height = 150,
+                StartPosition = FormStartPosition.CenterParent,
+                KeyPreview = true,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false,
+                MaximizeBox = false
+            };
+            var prompt = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = "Press the shortcut you want to use.\nEscape cancels."
+            };
+            var winPressed = false;
+            dialog.Controls.Add(prompt);
+            dialog.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode is Keys.LWin or Keys.RWin)
+                {
+                    winPressed = true;
+                    return;
+                }
+                if (e.KeyCode == Keys.Escape)
+                {
+                    dialog.DialogResult = DialogResult.Cancel;
+                    return;
+                }
+                if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu)
+                    return;
+
+                var parts = new List<string>();
+                if (e.Control) parts.Add("Ctrl");
+                if (e.Alt) parts.Add("Alt");
+                if (e.Shift) parts.Add("Shift");
+                if (winPressed) parts.Add("Win");
+                if (parts.Count == 0)
+                {
+                    prompt.Text = "Include Ctrl, Alt, Shift, or Win.";
+                    return;
+                }
+
+                var key = e.KeyCode is >= Keys.D0 and <= Keys.D9
+                    ? ((int)(e.KeyCode - Keys.D0)).ToString()
+                    : e.KeyCode.ToString();
+                parts.Add(key);
+                result = string.Join("+", parts);
+                dialog.DialogResult = DialogResult.OK;
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            };
+            dialog.KeyUp += (_, e) =>
+            {
+                if (e.KeyCode is Keys.LWin or Keys.RWin)
+                    winPressed = false;
+            };
+
+            var captured = dialog.ShowDialog(owner) == DialogResult.OK;
+            spec = result;
+            return captured;
+        }
     }
 
     /// <summary>Tiny inline prompt — WinForms has no built-in InputBox.</summary>

@@ -13,6 +13,7 @@ public class TrayApp : ApplicationContext
     private readonly TriggerCoordinator _triggerCoordinator = new();
     private readonly OperationHistory _history = new();
     private readonly ProfileUndoTracker _undo = new();
+    private string? _operationStatus;
     private readonly Control _controlDispatcher = new();
     private TrayControlServer? _controlServer;
 
@@ -191,6 +192,17 @@ public class TrayApp : ApplicationContext
     {
         var menu = new ContextMenuStrip();
 
+        if (_operationStatus is { } operationStatus)
+        {
+            var busyItem = new ToolStripMenuItem(operationStatus)
+            {
+                Enabled = false,
+                ForeColor = Color.DarkOrange
+            };
+            menu.Items.Add(busyItem);
+            menu.Items.Add(new ToolStripSeparator());
+        }
+
         if (_availableUpdate is { } update)
         {
             menu.Items.Add(new ToolStripMenuItem($"Update available: {update.TagName}…", null, (_, _) => OpenUrl(update.HtmlUrl))
@@ -211,8 +223,8 @@ public class TrayApp : ApplicationContext
                 item.Click += (_, _) => ApplyProfile(captured);
                 profilesItem.DropDownItems.Add(item);
             }
+            profilesItem.Enabled = !_busy;
             menu.Items.Add(profilesItem);
-            menu.Items.Add("Preview profile…", null, (_, _) => PreviewProfile());
             if (_undo.ProfileName is not null &&
                 _config.Profiles.Any(p => string.Equals(
                     p.Name,
@@ -222,7 +234,6 @@ public class TrayApp : ApplicationContext
                 var undoName = _undo.ProfileName;
                 menu.Items.Add($"Undo last profile: {undoName}", null, (_, _) => UndoProfile(undoName));
             }
-            menu.Items.Add(new ToolStripSeparator());
         }
 
         if (_config.Apps.Count > 0)
@@ -242,15 +253,27 @@ public class TrayApp : ApplicationContext
                 appsItem.DropDownItems.Add(item);
             }
             menu.Items.Add(appsItem);
-            menu.Items.Add(new ToolStripSeparator());
+            appsItem.Enabled = !_busy;
         }
 
-        menu.Items.Add("Scan running processes…", null, (_, _) => RunScanner());
-        menu.Items.Add("Suggest recipe from running…", null, (_, _) => SuggestRecipe());
-        menu.Items.Add("Manage profiles…", null, (_, _) => ManageProfiles());
-        menu.Items.Add("Manage apps…", null, (_, _) => ManageApps());
-        menu.Items.Add("Triggers…", null, (_, _) => ManageTriggers());
-        menu.Items.Add("Recent operations…", null, (_, _) => ShowOperationHistory());
+        if (menu.Items.Count > (_availableUpdate is null ? 0 : 2))
+            menu.Items.Add(new ToolStripSeparator());
+
+        var manageMenu = new ToolStripMenuItem("Manage");
+        manageMenu.DropDownItems.Add("Profiles…", null, (_, _) => ManageProfiles());
+        manageMenu.DropDownItems.Add("Apps…", null, (_, _) => ManageApps());
+        manageMenu.DropDownItems.Add("Triggers…", null, (_, _) => ManageTriggers());
+        manageMenu.Enabled = !_busy;
+        menu.Items.Add(manageMenu);
+
+        var toolsMenu = new ToolStripMenuItem("Tools");
+        toolsMenu.DropDownItems.Add("Preview profile…", null, (_, _) => PreviewProfile());
+        toolsMenu.DropDownItems.Add("Recent operations…", null, (_, _) => ShowOperationHistory());
+        toolsMenu.DropDownItems.Add(new ToolStripSeparator());
+        toolsMenu.DropDownItems.Add("Scan running processes…", null, (_, _) => RunScanner());
+        toolsMenu.DropDownItems.Add("Suggest recipe from running…", null, (_, _) => SuggestRecipe());
+        toolsMenu.Enabled = !_busy;
+        menu.Items.Add(toolsMenu);
 
         var sysMenu = new ToolStripMenuItem("System");
         var helperItem = new ToolStripMenuItem(HelperStatusText(), null, (_, _) => OpenUrl(HelperHelpUrl));
@@ -281,8 +304,10 @@ public class TrayApp : ApplicationContext
             menu.Items.Add(issuesItem);
         }
 
-        menu.Items.Add("Edit config…", null, (_, _) => OpenConfigInEditor());
-        menu.Items.Add("Reload config", null, (_, _) => Reload());
+        var advancedMenu = new ToolStripMenuItem("Advanced");
+        advancedMenu.DropDownItems.Add("Edit config…", null, (_, _) => OpenConfigInEditor());
+        advancedMenu.DropDownItems.Add("Reload config", null, (_, _) => Reload());
+        menu.Items.Add(advancedMenu);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
 
@@ -320,19 +345,32 @@ public class TrayApp : ApplicationContext
     private void RegisterHotkeys()
     {
         _hotkeys.UnregisterAll();
+        var failures = new List<string>();
         foreach (var p in _config.Profiles)
         {
             if (string.IsNullOrWhiteSpace(p.Hotkey)) continue;
             var captured = p;
-            _hotkeys.Register(
-                p.Hotkey,
-                p.ToggleHotkey
-                    ? () => ToggleProfileShortcut(captured)
-                    : () => ApplyProfile(captured));
+            if (!_hotkeys.Register(
+                    p.Hotkey,
+                    p.ToggleHotkey
+                        ? () => ToggleProfileShortcut(captured)
+                        : () => ApplyProfile(captured)))
+            {
+                failures.Add(p.Hotkey);
+            }
         }
         if (!string.IsNullOrWhiteSpace(_config.UndoHotkey))
         {
-            _hotkeys.Register(_config.UndoHotkey, UndoLastProfile);
+            if (!_hotkeys.Register(_config.UndoHotkey, UndoLastProfile))
+                failures.Add(_config.UndoHotkey);
+        }
+        if (failures.Count > 0)
+        {
+            _icon.ShowBalloonTip(
+                5000,
+                "BgToggle — hotkey conflict",
+                $"Could not register: {string.Join(", ", failures)}\nChoose another shortcut in Manage profiles.",
+                ToolTipIcon.Warning);
         }
     }
 
@@ -437,10 +475,20 @@ public class TrayApp : ApplicationContext
             // Record the in-flight target separately so trigger restoration
             // sees the transition target without persisting a failed apply.
             _applyingProfileName = profile.Name;
+            _operationStatus = $"Applying {profile.Name}…";
 
             _icon.Text = $"BgToggle — applying {profile.Name}…";
+            RebuildMenu();
             Logger.Info($"Applying profile '{profile.Name}' (start {diff.ToStart.Count}, stop {diff.ToStop.Count})");
-            var result = await Task.Run(() => ProfileApplier.Apply(diff, msg => Logger.Info(msg)));
+            var result = await Task.Run(() => ProfileApplier.Apply(
+                diff,
+                msg => Logger.Info(msg),
+                (completed, total, message) => _controlDispatcher.BeginInvoke(() =>
+                {
+                    _operationStatus = $"{completed}/{total} — {message}";
+                    _icon.Text = _operationStatus;
+                    RebuildMenu();
+                })));
             if (result.Success)
             {
                 _config = _config with { ActiveProfile = profile.Name };
@@ -481,6 +529,7 @@ public class TrayApp : ApplicationContext
         {
             _busy = false;
             _applyingProfileName = null;
+            _operationStatus = null;
             _icon.Text = "BgToggle";
             RebuildMenu();
             RunQueued();
@@ -533,9 +582,13 @@ public class TrayApp : ApplicationContext
         }
 
         _busy = true;
+        var shouldRun = !ProcessManager.IsRunning(app);
+        _operationStatus = shouldRun
+            ? $"Starting {app.DisplayName}…"
+            : $"Stopping {app.DisplayName}…";
+        RebuildMenu();
         try
         {
-            var shouldRun = !ProcessManager.IsRunning(app);
             var changed = await Task.Run(() =>
             {
                 return ApplyRequestedAppState(app, shouldRun);
@@ -574,6 +627,8 @@ public class TrayApp : ApplicationContext
         finally
         {
             _busy = false;
+            _operationStatus = null;
+            RebuildMenu();
             RunQueued();
         }
     }
@@ -602,10 +657,25 @@ public class TrayApp : ApplicationContext
             return;
         }
 
+        var current = ProfilePreviewBuilder.Build(profile, _config);
+        if (!string.Equals(
+            preview.ConfigFingerprint,
+            current.ConfigFingerprint,
+            StringComparison.Ordinal))
+        {
+            MessageBox.Show(
+                "Configuration or running process state changed after this preview was created. Preview the profile again.",
+                "BgToggle — preview stale",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
         _ = ApplyProfileAsync(
             profile,
             isTriggerDriven: false,
-            precomputedDiff: preview.Diff);
+            precomputedDiff: preview.Diff,
+            bypassConfirmation: true);
     }
 
     private void UndoProfile(string profileName)
@@ -657,6 +727,8 @@ public class TrayApp : ApplicationContext
 
         var app = AppResolver.Resolve(definition);
         _busy = true;
+        _operationStatus = $"Retrying {app.DisplayName}…";
+        RebuildMenu();
         try
         {
             var success = await Task.Run(() => ApplyRequestedAppState(app, entry.ShouldRun));
@@ -692,6 +764,8 @@ public class TrayApp : ApplicationContext
         finally
         {
             _busy = false;
+            _operationStatus = null;
+            RebuildMenu();
             RunQueued();
         }
     }
@@ -728,11 +802,8 @@ public class TrayApp : ApplicationContext
         }
     }
 
-    private void RecordHistory(OperationHistoryEntry entry)
-    {
+    private void RecordHistory(OperationHistoryEntry entry) =>
         _history.Add(entry);
-        RebuildMenu();
-    }
 
     private Task<TrayControlResponse> DispatchControlRequest(TrayControlRequest request)
     {

@@ -40,6 +40,20 @@ public class ProfilePreviewTests
         Assert.False(app.HasIdentityConstraint);
         Assert.Contains(app.Warnings, warning => warning.Contains("without a trusted path"));
     }
+
+    [Fact]
+    public void Build_SameConfiguration_ProducesStableFingerprint()
+    {
+        var config = new Config(
+            Apps: new() { new("app", "App", ExeName: "app") },
+            Profiles: new());
+        var profile = new Profile("P", new HashSet<string>());
+
+        var first = ProfilePreviewBuilder.Build(profile, config);
+        var second = ProfilePreviewBuilder.Build(profile, config);
+
+        Assert.Equal(first.ConfigFingerprint, second.ConfigFingerprint);
+    }
 }
 
 public class AppIdentityOverrideTests
