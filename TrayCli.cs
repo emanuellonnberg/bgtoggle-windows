@@ -176,8 +176,15 @@ public static class TrayCliClient
             PipeOptions.Asynchronous);
         await pipe.ConnectAsync(1500).ConfigureAwait(false);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        await TrayControlWire.WriteAsync(pipe, request, timeout.Token)
-            .ConfigureAwait(false);
+        try
+        {
+            await TrayControlWire.WriteAsync(pipe, request, timeout.Token)
+                .ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            // A refusal is sent without reading the request; it can still be read below.
+        }
         return await TrayControlWire.ReadAsync<TrayControlResponse>(
             pipe,
             timeout.Token).ConfigureAwait(false);

@@ -65,4 +65,22 @@ public class TrayCliTests
         Assert.True(response!.Ok);
         Assert.Equal("status", response.Output);
     }
+
+    [Fact]
+    public async Task ControlPipe_RefusedWithoutReadingRequest_ReturnsTheRefusal()
+    {
+        var pipeName = "BgToggle.Control.Test." + Guid.NewGuid().ToString("N");
+        var server = ReplyWithoutReading.RunAsync(pipeName, stream => TrayControlWire.WriteAsync(
+            stream,
+            new TrayControlResponse(TrayControlProtocol.Version, false, ExitCode.Unauthorized, Error: "refused"),
+            CancellationToken.None));
+
+        var response = await TrayCliClient.SendAsync(
+            new TrayControlRequest(TrayControlProtocol.Version, "status"),
+            pipeName);
+
+        Assert.Equal(ExitCode.Unauthorized, response!.ExitCode);
+        Assert.Equal("refused", response.Error);
+        await server;
+    }
 }

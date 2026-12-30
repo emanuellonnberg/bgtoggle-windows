@@ -1168,6 +1168,7 @@ public class TrayApp : ApplicationContext
     {
         HelperStatus.Running => "Helper: running",
         HelperStatus.Incompatible => "Helper: incompatible version (reinstall)",
+        HelperStatus.Refused => "Helper: only works with the installed BgToggle",
         _ => "Helper: not installed"
     };
 

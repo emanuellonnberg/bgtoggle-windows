@@ -60,11 +60,18 @@ public class HelperServerTests : IDisposable
             () => PipeNative.SessionOf(Environment.ProcessId));
         _run = _server.RunAsync(_cts.Token);
 
-        var response = Client().Send(HelperProtocol.Ping, null);
+        using (var raw = new NamedPipeClientStream(".", _pipe, PipeDirection.InOut))
+        {
+            raw.Connect(2000);
+            var reply = HelperWire.Read<HelperResponse>(raw);
+            Assert.False(reply!.Ok);
+            Assert.Contains("installed BgToggle executable", reply.Error);
+        }
 
-        Assert.NotNull(response);
-        Assert.False(response!.Ok);
-        Assert.Contains("installed BgToggle executable", response.Error);
+        var client = Client();
+        Assert.Equal(HelperStatus.Refused, client.Status);
+        Assert.Null(client.Send(HelperProtocol.StopServices, "vendor"));
+        Assert.Empty(_actions.Stopped);
     }
 
     [Fact]
@@ -308,6 +315,19 @@ public class HelperClientTests
         Assert.True(sw.ElapsedMilliseconds < 4000, $"took {sw.ElapsedMilliseconds} ms");
         Assert.NotEqual(HelperStatus.Running, status);
         cts.Cancel();
+    }
+
+    [Fact]
+    public async Task RefusedWithoutReadingRequest_IsRefusedNotMissing()
+    {
+        var pipe = NewPipe();
+        var server = ReplyWithoutReading.RunAsync(pipe, stream => HelperWire.WriteAsync(
+            stream, new HelperResponse(HelperProtocol.Version, false, "refused"), CancellationToken.None));
+
+        var status = await Task.Run(() => new HelperClient(pipe, () => Environment.ProcessId).Status);
+
+        Assert.Equal(HelperStatus.Refused, status);
+        await server;
     }
 
     [Fact]
