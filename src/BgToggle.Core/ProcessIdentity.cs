@@ -17,6 +17,42 @@ public record ProcessIdentity(
 /// </summary>
 public static class ProcessMatch
 {
+    private static readonly HashSet<string> GenericNames =
+        new(StringComparer.OrdinalIgnoreCase) { "agent", "launcher", "node" };
+
+    /// <summary>True for names shared by unrelated software, which must never match by name alone.</summary>
+    public static bool IsGenericName(string name) => GenericNames.Contains(ExeNames.Strip(name));
+
+    /// <summary>
+    /// Folders an app's processes may run from; empty means no path constraint.
+    /// The launch folder is only a guess at the install location, so it widens
+    /// an existing constraint but creates one only for generic process names.
+    /// </summary>
+    public static string[] TrustedFolders(
+        IEnumerable<string> names,
+        IEnumerable<string>? pathPrefixes,
+        IEnumerable<string>? publishers,
+        string? launchPath)
+    {
+        var folders = (pathPrefixes ?? Array.Empty<string>())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(Environment.ExpandEnvironmentVariables)
+            .ToList();
+
+        var constrained = folders.Count > 0 ||
+                          publishers?.Any(p => !string.IsNullOrWhiteSpace(p)) == true ||
+                          names.Any(IsGenericName);
+        if (constrained &&
+            !string.IsNullOrWhiteSpace(launchPath) &&
+            string.Equals(Path.GetExtension(launchPath), ".exe", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetDirectoryName(Environment.ExpandEnvironmentVariables(launchPath)) is { } launchFolder)
+        {
+            folders.Add(launchFolder);
+        }
+
+        return folders.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     public static bool Matches(
         ProcessIdentity process,
         IEnumerable<string> names,

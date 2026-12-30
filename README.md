@@ -44,7 +44,7 @@ A recipe also carries `servicesToLeaveAlone` — driver-tied services we should 
 
 A user's `AppDefinition` becomes a thin reference: `{ "id": "spotify", "displayName": "Spotify", "recipeId": "spotify" }`. The recipe carries the global knowledge; the app definition carries personal config (install path override, which profiles to include in). When recipes update upstream, your config keeps working.
 
-Recipes may also constrain process identity with trusted install paths or publishers. Common names such as `node`, `Agent`, and `Launcher` are not allowed to target unrelated processes by name alone. The tray derives an `.exe` launch directory when possible; the helper uses only bundled recipe paths.
+Recipes may also constrain process identity with trusted install paths or publishers. Common names such as `node`, `Agent`, and `Launcher` are not allowed to target unrelated processes by name alone. For apps with such a constraint or a generic name, the launch folder is trusted too. Other apps match by process name, wherever they are installed. The helper uses only bundled recipe paths.
 
 ## Helper service
 

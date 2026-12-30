@@ -107,6 +107,8 @@ Set `useRecipeAutostart: false` together with `autostart: "none"` to explicitly
 opt out of a recipe's autostart hint. Existing configurations that omit the
 field keep inheriting recipe defaults.
 
-When a recipe has a `.exe` `defaultLaunchPath`, BgToggle also derives its
-directory as a trusted process-path prefix. Explicit `processPathPrefixes`
-and a user launch-path override are additive.
+A launch path does not restrict matching by itself, because apps are often
+installed somewhere other than the default. When an app has `processPathPrefixes`
+or `processPublishers`, or a generic process name (`agent`, `launcher`, `node`),
+BgToggle also trusts the folder of its `.exe` launch path. If a constrained app
+runs processes from several folders, list all of them in `processPathPrefixes`.

@@ -11,9 +11,6 @@ public record RecipeIssue(string RecipeId, string Severity, string Message)
 /// </summary>
 public static class RecipeValidator
 {
-    private static readonly HashSet<string> AmbiguousProcessNames =
-        new(StringComparer.OrdinalIgnoreCase) { "agent", "launcher", "node" };
-
     public static List<RecipeIssue> Validate(IEnumerable<Recipe> recipes)
     {
         var issues = new List<RecipeIssue>();
@@ -27,7 +24,7 @@ public static class RecipeValidator
 
             var unconstrainedAmbiguous = r.ProcessNames
                 .Select(ExeNames.Strip)
-                .Where(AmbiguousProcessNames.Contains)
+                .Where(ProcessMatch.IsGenericName)
                 .ToArray();
             if (unconstrainedAmbiguous.Length > 0 &&
                 r.ProcessPathPrefixes is not { Length: > 0 } &&

@@ -26,24 +26,12 @@ public sealed class HelperAllowList
                 .Except(leaveAlone, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             var processes = r.ProcessNames.Select(ExeNames.Strip).ToArray();
-            var pathPrefixes = (r.ProcessPathPrefixes ?? Array.Empty<string>())
-                .Select(Environment.ExpandEnvironmentVariables)
-                .ToList();
-            if (!string.IsNullOrWhiteSpace(r.DefaultLaunchPath) &&
-                string.Equals(
-                    Path.GetExtension(r.DefaultLaunchPath),
-                    ".exe",
-                    StringComparison.OrdinalIgnoreCase) &&
-                Path.GetDirectoryName(Environment.ExpandEnvironmentVariables(r.DefaultLaunchPath)) is { } launchDirectory)
-            {
-                pathPrefixes.Add(launchDirectory);
-            }
             var publishers = r.ProcessPublishers ?? Array.Empty<string>();
             _byId[r.Id] = new AllowedRecipe(
                 r.Id,
                 services,
                 processes,
-                pathPrefixes.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                ProcessMatch.TrustedFolders(processes, r.ProcessPathPrefixes, publishers, r.DefaultLaunchPath),
                 publishers);
         }
     }
