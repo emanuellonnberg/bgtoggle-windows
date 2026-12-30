@@ -23,7 +23,8 @@ internal static class HelperHost
         Path.Combine(AppContext.BaseDirectory, "recipes.json"),
         new SystemHelperActions(),
         AppVersion,
-        HelperPipeSecurity.Create());
+        HelperPipeSecurity.Create(),
+        Path.Combine(AppContext.BaseDirectory, "BgToggle.exe"));
 }
 
 internal sealed class HelperService : ServiceBase

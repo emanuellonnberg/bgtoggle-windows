@@ -24,6 +24,7 @@ public static class ConfigStore
         AllowTrailingCommas = true,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
+    internal static JsonSerializerOptions OptionsForValidation => Options;
 
     public static Config Load() => Load(ConfigPath);
 

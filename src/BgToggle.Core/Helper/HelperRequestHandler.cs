@@ -50,7 +50,13 @@ public sealed class HelperRequestHandler(HelperAllowList allow, IHelperActions a
             .ToHashSet();
 
         var targets = actions.AllProcesses()
-            .Where(p => KillRule.MayKill(p, clientSessionId, listed, servicePids))
+            .Where(p => KillRule.MayKill(
+                p,
+                clientSessionId,
+                listed,
+                servicePids,
+                recipe.ProcessPathPrefixes,
+                recipe.ProcessPublishers))
             .ToList();
         if (targets.Count == 0)
         {

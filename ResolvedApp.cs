@@ -21,5 +21,7 @@ public record ResolvedApp(
     string? Notes,
     string? RecipeId = null,
     // Recipe came from the bundled file, so the helper may act on it by id.
-    bool HelperEligible = false
+    bool HelperEligible = false,
+    string[]? ProcessPathPrefixes = null,
+    string[]? ProcessPublishers = null
 );

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://example.invalid/bgtoggle-recipes.schema.json",
+  "$schema": "./recipes.schema.json",
   "_comment": "Bundled knowledge per app. Paths support %ENVVAR% expansion. Strategy values: graceful, killTree, command, stopServiceOnly, stopServiceThenKill.",
   "recipes": [
     {
@@ -143,6 +143,7 @@
       "id": "epic-games-launcher",
       "displayName": "Epic Games Launcher",
       "processNames": ["EpicGamesLauncher", "EpicWebHelper"],
+      "processPathPrefixes": ["%PROGRAMFILES(X86)%\\Epic Games\\Launcher"],
       "defaultLaunchPath": "%PROGRAMFILES(X86)%\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe",
       "shutdown": "killTree",
       "autostartHints": [{ "method": "registryRunUser", "key": "EpicGamesLauncher" }]
@@ -151,6 +152,7 @@
       "id": "battle-net",
       "displayName": "Battle.net",
       "processNames": ["Battle.net", "Agent", "Battle.net Helper"],
+      "processPathPrefixes": ["%PROGRAMFILES(X86)%\\Battle.net", "%PROGRAMFILES(X86)%\\Blizzard"],
       "shutdown": "killTree",
       "notes": "Multi-process; Agent is the updater."
     },
@@ -164,6 +166,7 @@
       "id": "gog-galaxy",
       "displayName": "GOG Galaxy",
       "processNames": ["GalaxyClient", "GalaxyClient Helper", "GalaxyCommunication"],
+      "processPathPrefixes": ["%PROGRAMFILES(X86)%\\GOG Galaxy", "%PROGRAMDATA%\\GOG.com\\Galaxy"],
       "defaultLaunchPath": "%PROGRAMFILES(X86)%\\GOG Galaxy\\GalaxyClient.exe",
       "shutdown": "killTree"
     },
@@ -185,6 +188,7 @@
       "id": "rockstar-launcher",
       "displayName": "Rockstar Games Launcher",
       "processNames": ["Launcher", "LauncherPatcher"],
+      "processPathPrefixes": ["%PROGRAMFILES%\\Rockstar Games", "%PROGRAMFILES(X86)%\\Rockstar Games"],
       "shutdown": "killTree",
       "notes": "Process is literally named Launcher.exe — risk of name collision; verify before adding."
     },
@@ -200,6 +204,7 @@
       "id": "razer-synapse",
       "displayName": "Razer Synapse",
       "processNames": ["Razer Synapse 3", "Razer Synapse Service", "RzSDKService"],
+      "processPathPrefixes": ["%PROGRAMFILES(X86)%\\Razer", "%PROGRAMFILES(X86)%\\Razer Chroma SDK"],
       "defaultLaunchPath": "%PROGRAMFILES(X86)%\\Razer\\Synapse3\\WPFUI\\Framework\\Razer Synapse 3 Host\\Razer Synapse 3.exe",
       "shutdown": "stopServiceThenKill",
       "serviceNames": ["Razer Synapse Service", "Razer Game Manager Service"],
@@ -216,12 +221,14 @@
     {
       "id": "logitech-ghub",
       "displayName": "Logitech G HUB",
-      "processNames": ["lghub", "lghub_agent", "lghub_updater"],
-      "defaultLaunchPath": "%LOCALAPPDATA%\\LGHUB\\lghub.exe",
+      "processNames": ["lghub", "lghub_agent", "lghub_updater", "lghub_system_tray"],
+      "processPathPrefixes": ["%PROGRAMFILES%\\LGHUB"],
+      "defaultLaunchPath": "%PROGRAMFILES%\\LGHUB\\system_tray\\lghub_system_tray.exe",
+      "defaultLaunchArgs": "--minimized",
       "shutdown": "stopServiceThenKill",
       "serviceNames": ["LGHUBUpdaterService"],
       "requiresAdmin": true,
-      "notes": "Multi-process with updater service watchdog."
+      "notes": "lghub_system_tray is the watchdog: it relaunches lghub_agent and restarts the updater service within seconds, so it must be stopped too. Older installs lived in %LOCALAPPDATA%\\LGHUB."
     },
     {
       "id": "corsair-icue",
@@ -262,6 +269,7 @@
       "id": "adobe-creative-cloud",
       "displayName": "Adobe Creative Cloud",
       "processNames": ["Creative Cloud", "Adobe Desktop Service", "CCXProcess", "CCLibrary", "Adobe CEF Helper", "node"],
+      "processPathPrefixes": ["%PROGRAMFILES%\\Adobe", "%PROGRAMFILES(X86)%\\Adobe", "%COMMONPROGRAMFILES%\\Adobe", "%LOCALAPPDATA%\\Adobe", "%APPDATA%\\Adobe"],
       "shutdown": "stopServiceThenKill",
       "serviceNames": ["AGSService", "AGMService", "AdobeUpdateService"],
       "requiresAdmin": true,

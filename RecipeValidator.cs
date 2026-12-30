@@ -22,6 +22,20 @@ public static class RecipeValidator
             if (r.ProcessNames.Length == 0)
                 issues.Add(new RecipeIssue(r.Id, "ERROR", "no processNames"));
 
+            var unconstrainedAmbiguous = r.ProcessNames
+                .Select(ExeNames.Strip)
+                .Where(ProcessMatch.IsGenericName)
+                .ToArray();
+            if (unconstrainedAmbiguous.Length > 0 &&
+                r.ProcessPathPrefixes is not { Length: > 0 } &&
+                r.ProcessPublishers is not { Length: > 0 })
+            {
+                issues.Add(new RecipeIssue(
+                    r.Id,
+                    "ERROR",
+                    $"ambiguous process name '{unconstrainedAmbiguous[0]}' requires processPathPrefixes or processPublishers"));
+            }
+
             if (r.Shutdown == ShutdownStrategy.Command && string.IsNullOrWhiteSpace(r.ShutdownCommand))
                 issues.Add(new RecipeIssue(r.Id, "ERROR", "command strategy but no shutdownCommand"));
 

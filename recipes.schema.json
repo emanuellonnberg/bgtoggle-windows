@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/emanuellonnberg/bgtoggle-windows/main/recipes.schema.json",
+  "title": "BgToggle recipes",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recipes"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "_comment": { "type": "string" },
+    "recipes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/recipe" }
+    }
+  },
+  "$defs": {
+    "recipe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "processNames"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "processNames": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "defaultLaunchPath": { "type": "string" },
+        "defaultLaunchArgs": { "type": "string" },
+        "shutdown": {
+          "enum": ["graceful", "killTree", "command", "stopServiceOnly", "stopServiceThenKill"]
+        },
+        "shutdownCommand": { "type": "string" },
+        "serviceNames": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "servicesToLeaveAlone": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "autostartHints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "key"],
+            "properties": {
+              "method": { "enum": ["registryRunUser", "registryRun", "startupFolder"] },
+              "key": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "notes": { "type": "string" },
+        "requiresAdmin": { "type": "boolean" },
+        "processPathPrefixes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "processPublishers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "shutdown": { "const": "command" } },
+            "required": ["shutdown"]
+          },
+          "then": { "required": ["shutdownCommand"] }
+        },
+        {
+          "if": {
+            "properties": { "shutdown": { "enum": ["stopServiceOnly", "stopServiceThenKill"] } },
+            "required": ["shutdown"]
+          },
+          "then": {
+            "required": ["serviceNames"],
+            "properties": {
+              "serviceNames": { "minItems": 1 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

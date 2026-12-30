@@ -32,7 +32,10 @@ public record AppDefinition(
     int GracefulTimeoutMs = 3000,
     AutostartMethod Autostart = AutostartMethod.None,
     string? AutostartKey = null,
-    string? RecipeId = null
+    string? RecipeId = null,
+    bool UseRecipeAutostart = true,
+    string[]? TrustedProcessPathPrefixes = null,
+    string[]? TrustedProcessPublishers = null
 );
 
 /// <summary>
@@ -46,7 +49,8 @@ public record Profile(
     string Name,
     HashSet<string> AppIds,
     string? Hotkey = null,
-    bool AllApps = false
+    bool AllApps = false,
+    bool ToggleHotkey = false
 )
 {
     public bool Includes(string appId) => AllApps || AppIds.Contains(appId);
@@ -74,7 +78,8 @@ public record Config(
     int LargeDiffConfirmThreshold = 5,
     bool ConfirmLargeDiffs = true,
     List<Trigger>? Triggers = null,
-    bool CheckForUpdates = true
+    bool CheckForUpdates = true,
+    string? UndoHotkey = null
 );
 
 public static class AppResolver
@@ -116,12 +121,30 @@ public static class AppResolver
         // Autostart override: if AppDefinition set it, win. Otherwise pick the
         // first recipe hint.
         var autostart = app.Autostart;
-        var autostartKey = app.AutostartKey;
-        if (autostart == AutostartMethod.None && recipe?.AutostartHints is { Length: > 0 } hints)
+        string? autostartKey = null;
+        if (app.UseRecipeAutostart &&
+            autostart == AutostartMethod.None &&
+            recipe?.AutostartHints is { Length: > 0 } hints)
         {
             autostart = hints[0].Method;
             autostartKey = hints[0].Key;
         }
+        else
+        {
+            autostartKey = app.AutostartKey;
+        }
+
+        var publishers = (app.TrustedProcessPublishers ?? Array.Empty<string>())
+            .Concat(recipe?.ProcessPublishers ?? Array.Empty<string>())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var pathPrefixes = ProcessMatch.TrustedFolders(
+            processNames,
+            (app.TrustedProcessPathPrefixes ?? Array.Empty<string>())
+                .Concat(recipe?.ProcessPathPrefixes ?? Array.Empty<string>()),
+            publishers,
+            launchPath);
 
         return new ResolvedApp(
             Id: app.Id,
@@ -139,7 +162,9 @@ public static class AppResolver
             RequiresAdmin: recipe?.RequiresAdmin ?? false,
             Notes: recipe?.Notes,
             RecipeId: recipe?.Id,
-            HelperEligible: recipe is not null && recipeIsBundled
+            HelperEligible: recipe is not null && recipeIsBundled,
+            ProcessPathPrefixes: pathPrefixes.Length > 0 ? pathPrefixes : null,
+            ProcessPublishers: publishers.Length > 0 ? publishers : null
         );
     }
 }

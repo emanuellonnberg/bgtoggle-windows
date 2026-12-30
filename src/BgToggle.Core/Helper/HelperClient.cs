@@ -2,7 +2,14 @@ using System.IO.Pipes;
 
 namespace BgToggle;
 
-public enum HelperStatus { Running, NotInstalled, Incompatible }
+public enum HelperStatus
+{
+    Running,
+    NotInstalled,
+    Incompatible,
+    /// <summary>The helper answered but does not accept this copy of BgToggle.</summary>
+    Refused
+}
 
 public interface IHelperClient
 {
@@ -70,7 +77,8 @@ public sealed class HelperClient(string pipeName, Func<int?> expectedServerPid, 
             // Blocking on async pipe I/O ties up no thread-pool thread, and
             // the wire helpers don't resume on the caller's (UI) context.
             using var timeout = new CancellationTokenSource(responseTimeout);
-            HelperWire.WriteAsync(pipe, request, timeout.Token).GetAwaiter().GetResult();
+            try { HelperWire.WriteAsync(pipe, request, timeout.Token).GetAwaiter().GetResult(); }
+            catch (IOException) { /* a refusal is sent without reading the request; it can still be read below */ }
             var response = HelperWire.ReadAsync<HelperResponse>(pipe, timeout.Token).GetAwaiter().GetResult();
             if (response is null)
                 return Unavailable("helper closed the connection");
@@ -80,6 +88,14 @@ public sealed class HelperClient(string pipeName, Func<int?> expectedServerPid, 
                 _status = HelperStatus.Incompatible;
                 Logger.Warn($"Helper speaks protocol {response.Protocol}, tray speaks {HelperProtocol.Version}");
                 return null;
+            }
+
+            // Ping is only ever turned down when the helper rejects this client.
+            if (request.Op == HelperProtocol.Ping && !response.Ok)
+            {
+                _status = HelperStatus.Refused;
+                Logger.Warn($"Helper refused this client: {response.Error}");
+                return response;
             }
 
             _status = HelperStatus.Running;

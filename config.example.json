@@ -4,47 +4,33 @@
       "id": "spotify",
       "displayName": "Spotify",
       "exeName": "Spotify",
-      "launchPath": "C:\\Users\\YOUR_USER\\AppData\\Roaming\\Spotify\\Spotify.exe",
-      "killMethod": "graceful",
-      "gracefulTimeoutMs": 3000,
-      "autostart": "registryRunUser",
-      "autostartKey": "Spotify"
+      "recipeId": "spotify"
     },
     {
       "id": "discord",
       "displayName": "Discord",
       "exeName": "Discord",
-      "launchPath": "C:\\Users\\YOUR_USER\\AppData\\Local\\Discord\\Update.exe",
-      "launchArgs": "--processStart Discord.exe",
-      "killMethod": "graceful",
-      "autostart": "registryRunUser",
-      "autostartKey": "Discord"
+      "recipeId": "discord"
     },
     {
       "id": "razer-synapse",
       "displayName": "Razer Synapse",
       "exeName": "Razer Synapse 3",
-      "launchPath": "C:\\Program Files (x86)\\Razer\\Synapse3\\WPFUI\\Framework\\Razer Synapse 3 Host\\Razer Synapse 3.exe",
-      "killMethod": "force",
-      "autostart": "registryRunUser",
-      "autostartKey": "Razer Synapse 3"
+      "recipeId": "razer-synapse"
     },
     {
       "id": "onedrive",
       "displayName": "OneDrive",
       "exeName": "OneDrive",
-      "launchPath": "C:\\Users\\YOUR_USER\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe",
-      "launchArgs": "/background",
-      "killMethod": "graceful",
-      "gracefulTimeoutMs": 5000,
-      "autostart": "registryRunUser",
-      "autostartKey": "OneDrive"
+      "recipeId": "onedrive"
     }
   ],
   "profiles": [
     {
       "name": "All off",
-      "appIds": []
+      "appIds": [],
+      "hotkey": "Ctrl+Alt+0",
+      "toggleHotkey": true
     },
     {
       "name": "Working",
@@ -59,5 +45,6 @@
       "appIds": []
     }
   ],
-  "activeProfile": null
+  "activeProfile": null,
+  "undoHotkey": "Ctrl+Alt+Back"
 }

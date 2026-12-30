@@ -1,7 +1,12 @@
 namespace BgToggle;
 
 /// <summary>What the helper may touch for one installed recipe.</summary>
-public record AllowedRecipe(string Id, IReadOnlyList<string> ServiceNames, IReadOnlyList<string> ProcessNames);
+public record AllowedRecipe(
+    string Id,
+    IReadOnlyList<string> ServiceNames,
+    IReadOnlyList<string> ProcessNames,
+    IReadOnlyList<string> ProcessPathPrefixes,
+    IReadOnlyList<string> ProcessPublishers);
 
 /// <summary>
 /// The helper's whole authority: recipe ids from the installed (admin-only)
@@ -21,7 +26,13 @@ public sealed class HelperAllowList
                 .Except(leaveAlone, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             var processes = r.ProcessNames.Select(ExeNames.Strip).ToArray();
-            _byId[r.Id] = new AllowedRecipe(r.Id, services, processes);
+            var publishers = r.ProcessPublishers ?? Array.Empty<string>();
+            _byId[r.Id] = new AllowedRecipe(
+                r.Id,
+                services,
+                processes,
+                ProcessMatch.TrustedFolders(processes, r.ProcessPathPrefixes, publishers, r.DefaultLaunchPath),
+                publishers);
         }
     }
 

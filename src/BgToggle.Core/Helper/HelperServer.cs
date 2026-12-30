@@ -17,6 +17,8 @@ public sealed class HelperServer
     private readonly string _pipeName;
     private readonly PipeSecurity? _security;
     private readonly Func<HelperRequest, int, HelperResponse> _handle;
+    private readonly string? _trustedClientPath;
+    private readonly Func<int?> _activeConsoleSession;
     // Requests run one at a time; waiters queue without holding a thread.
     private readonly SemaphoreSlim _handleGate = new(1, 1);
     private int _activeConnections;
@@ -37,13 +39,16 @@ public sealed class HelperServer
     /// refused while ping keeps working.
     /// </param>
     public HelperServer(string pipeName, string recipesPath, IHelperActions actions,
-                        string appVersion, PipeSecurity? security)
+                        string appVersion, PipeSecurity? security, string trustedClientPath,
+                        Func<int?>? activeConsoleSession = null)
     {
         _pipeName = pipeName;
         _security = security;
         _recipesPath = recipesPath;
         _actions = actions;
         _appVersion = appVersion;
+        _trustedClientPath = Path.GetFullPath(trustedClientPath);
+        _activeConsoleSession = activeConsoleSession ?? PipeNative.ActiveConsoleSession;
         ReloadIfChanged();
         _handle = HandleWithRecipes;
     }
@@ -54,6 +59,7 @@ public sealed class HelperServer
         _pipeName = pipeName;
         _security = security;
         _handle = handle;
+        _activeConsoleSession = PipeNative.ActiveConsoleSession;
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -137,6 +143,20 @@ public sealed class HelperServer
     {
         var clientPid = PipeNative.ClientPid(server);
         var clientSession = clientPid is int pid ? PipeNative.SessionOf(pid) : null;
+        var clientPath = clientPid is int id ? PipeNative.ClientPath(id) : null;
+
+        if (_trustedClientPath is not null &&
+            (clientPath is null ||
+             !string.Equals(
+                 Path.GetFullPath(clientPath),
+                 _trustedClientPath,
+                 StringComparison.OrdinalIgnoreCase)))
+        {
+            await WriteUnauthorizedAsync(
+                server,
+                "helper client is not the installed BgToggle executable");
+            return;
+        }
 
         // Async read with a deadline: an idle client costs no thread, and is
         // dropped after ReadTimeout.
@@ -156,7 +176,15 @@ public sealed class HelperServer
 
         if (request is null) return;   // client left without asking
 
-        if (clientSession is not int session)
+        if (request.Op is HelperProtocol.StopServices or HelperProtocol.StartServices &&
+            clientSession != _activeConsoleSession())
+        {
+            response = new HelperResponse(
+                HelperProtocol.Version,
+                false,
+                "machine-wide service operations require the active console session");
+        }
+        else if (clientSession is not int session)
         {
             response = new HelperResponse(HelperProtocol.Version, false, "cannot identify client");
         }
@@ -169,6 +197,17 @@ public sealed class HelperServer
 
         using var writeTimeout = new CancellationTokenSource(ReadTimeout);
         await HelperWire.WriteAsync(server, response, writeTimeout.Token).ConfigureAwait(false);
+    }
+
+    private static async Task WriteUnauthorizedAsync(
+        NamedPipeServerStream server,
+        string error)
+    {
+        using var timeout = new CancellationTokenSource(ReadTimeout);
+        await HelperWire.WriteAsync(
+            server,
+            new HelperResponse(HelperProtocol.Version, false, error),
+            timeout.Token).ConfigureAwait(false);
     }
 
     private HelperResponse HandleWithRecipes(HelperRequest request, int clientSession)

@@ -42,8 +42,7 @@ public static class AutostartManager
                 break;
             case AutostartMethod.StartupFolder:
                 var path = StartupPath(app.AutostartKey);
-                if (File.Exists(path))
-                    File.Move(path, path + DisabledSuffix, overwrite: true);
+                if (File.Exists(path)) MoveWithoutOverwrite(path, path + DisabledSuffix);
                 break;
         }
     }
@@ -64,7 +63,7 @@ public static class AutostartManager
                 var path = StartupPath(app.AutostartKey);
                 var stash = path + DisabledSuffix;
                 if (File.Exists(stash))
-                    File.Move(stash, path, overwrite: true);
+                    MoveWithoutOverwrite(stash, path);
                 break;
         }
     }
@@ -94,13 +93,23 @@ public static class AutostartManager
                 using var run = root.CreateSubKey(runKeyPath);
                 foreach (var name in stash.GetValueNames())
                 {
-                    // Something re-registered itself meanwhile: keep the newer value.
-                    if (run.GetValue(name) is null && stash.GetValue(name) is string value)
+                    var existing = run.GetValue(name) as string;
+                    var stashed = stash.GetValue(name) as string;
+                    // Something re-registered itself meanwhile: keep the newer value
+                    // and retain the stash rather than destroying the old command.
+                    if (existing is null && stashed is not null)
                     {
-                        run.SetValue(name, value);
+                        run.SetValue(name, stashed);
                         restored++;
+                        stash.DeleteValue(name, throwOnMissingValue: false);
                     }
-                    stash.DeleteValue(name, throwOnMissingValue: false);
+                    else if (existing is not null && string.Equals(
+                        existing,
+                        stashed,
+                        StringComparison.Ordinal))
+                    {
+                        stash.DeleteValue(name, throwOnMissingValue: false);
+                    }
                 }
             }
         }
@@ -138,11 +147,17 @@ public static class AutostartManager
 
     private static void StashAndDeleteRun(RegistryKey root, string name)
     {
-        using var run = root.OpenSubKey(RunKeyPath, writable: true);
+        using var run = root.CreateSubKey(RunKeyPath);
         var existing = run?.GetValue(name) as string;
         if (existing is null) return;
 
         using var stash = root.CreateSubKey(StashKeyPath);
+        if (stash.GetValue(name) is string stashed &&
+            !string.Equals(stashed, existing, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Autostart stash for '{name}' already contains a different value");
+        }
         stash.SetValue(name, existing);
 
         run!.DeleteValue(name, throwOnMissingValue: false);
@@ -155,8 +170,25 @@ public static class AutostartManager
         if (stashed is null) return;
 
         using var run = root.OpenSubKey(RunKeyPath, writable: true);
+        var current = run?.GetValue(name) as string;
+        if (current is not null &&
+            !string.Equals(current, stashed, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Run-key entry '{name}' changed since BgToggle disabled it");
+        }
         run?.SetValue(name, stashed);
         stash!.DeleteValue(name, throwOnMissingValue: false);
+    }
+
+    internal static void MoveWithoutOverwrite(string source, string destination)
+    {
+        if (File.Exists(destination))
+        {
+            throw new IOException(
+                $"Cannot preserve autostart entry because '{destination}' already exists");
+        }
+        File.Move(source, destination);
     }
 
     private static string StartupPath(string filename) =>

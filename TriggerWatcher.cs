@@ -21,6 +21,7 @@ public sealed class TriggerWatcher : IDisposable
     private readonly System.Windows.Forms.Timer _timer = new();
     private readonly Func<IReadOnlyList<Trigger>> _triggersProvider;
     private readonly Func<string, bool> _isRunning;
+    private readonly Func<IReadOnlyCollection<string>, IReadOnlyDictionary<string, bool>>? _isRunningMany;
     private readonly Action<Trigger, TriggerEvent> _onEvent;
     private readonly Dictionary<string, bool> _state =
         new(StringComparer.OrdinalIgnoreCase);
@@ -32,6 +33,18 @@ public sealed class TriggerWatcher : IDisposable
     {
         _triggersProvider = triggersProvider;
         _isRunning = isRunning;
+        _onEvent = onEvent;
+        _timer.Tick += (_, _) => Poll();
+    }
+
+    public TriggerWatcher(
+        Func<IReadOnlyList<Trigger>> triggersProvider,
+        Func<IReadOnlyCollection<string>, IReadOnlyDictionary<string, bool>> isRunningMany,
+        Action<Trigger, TriggerEvent> onEvent)
+    {
+        _triggersProvider = triggersProvider;
+        _isRunningMany = isRunningMany;
+        _isRunning = name => false;
         _onEvent = onEvent;
         _timer.Tick += (_, _) => Poll();
     }
@@ -54,10 +67,12 @@ public sealed class TriggerWatcher : IDisposable
     public void Prime()
     {
         _state.Clear();
-        foreach (var t in _triggersProvider())
+        var triggers = _triggersProvider();
+        var running = ReadRunning(triggers);
+        foreach (var t in triggers)
         {
             if (!t.Enabled) continue;
-            _state[t.ExeName] = _isRunning(t.ExeName);
+            _state[t.ExeName] = running.TryGetValue(t.ExeName, out var value) && value;
         }
     }
 
@@ -69,7 +84,9 @@ public sealed class TriggerWatcher : IDisposable
 
     private void Poll()
     {
-        foreach (var t in _triggersProvider())
+        var triggers = _triggersProvider();
+        var running = ReadRunning(triggers);
+        foreach (var t in triggers)
         {
             if (!t.Enabled)
             {
@@ -77,7 +94,7 @@ public sealed class TriggerWatcher : IDisposable
                 continue;
             }
 
-            var nowRunning = _isRunning(t.ExeName);
+            var nowRunning = running.TryGetValue(t.ExeName, out var value) && value;
             _state.TryGetValue(t.ExeName, out var prev);
 
             if (nowRunning == prev && _state.ContainsKey(t.ExeName)) continue;
@@ -92,6 +109,23 @@ public sealed class TriggerWatcher : IDisposable
                 Logger.Error($"Trigger callback for '{t.ExeName}' threw", ex);
             }
         }
+    }
+
+    private IReadOnlyDictionary<string, bool> ReadRunning(IReadOnlyList<Trigger> triggers)
+    {
+        var names = triggers
+            .Where(t => t.Enabled)
+            .Select(t => t.ExeName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (_isRunningMany is not null)
+            return _isRunningMany(names);
+
+        return names.ToDictionary(
+            name => name,
+            _isRunning,
+            StringComparer.OrdinalIgnoreCase);
     }
 
     public void Dispose()

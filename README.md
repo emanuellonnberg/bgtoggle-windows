@@ -18,6 +18,11 @@ BgToggle checks GitHub about once a day and shows **Update available** in the tr
 - Tray icon menu with two submenus:
   - **Profiles** — click a profile to apply it. The applier diffs current state against the target and only stops/starts what needs changing.
   - **Apps** — per-app toggle (checkmark reflects whether the process is currently running).
+- **Preview profile…** shows starts, stops, identity confidence, and warnings before applying.
+- **Undo last profile** restores the previous successful manually selected profile.
+- Profile hotkeys can be configured as **Apply** or **Toggle profile / previous**.
+- An optional global **Undo hotkey** restores the prior profile without opening the tray menu.
+- **Recent operations…** shows bounded in-memory operation history and can retry failed app operations.
 - For each app you can configure:
   - `killMethod`: `graceful` (WM_CLOSE → wait → force) or `force` (kill tree immediately).
   - `gracefulTimeoutMs`: how long to wait for graceful exit.
@@ -39,6 +44,8 @@ A recipe also carries `servicesToLeaveAlone` — driver-tied services we should 
 
 A user's `AppDefinition` becomes a thin reference: `{ "id": "spotify", "displayName": "Spotify", "recipeId": "spotify" }`. The recipe carries the global knowledge; the app definition carries personal config (install path override, which profiles to include in). When recipes update upstream, your config keeps working.
 
+Recipes may also constrain process identity with trusted install paths or publishers. Common names such as `node`, `Agent`, and `Launcher` are not allowed to target unrelated processes by name alone. For apps with such a constraint or a generic name, the launch folder is trusted too. Other apps match by process name, wherever they are installed. The helper uses only bundled recipe paths.
+
 ## Helper service
 
 The tray app always runs as you, never as administrator, so every app it starts runs as you too. A few things need admin rights: stopping vendor services such as Razer Synapse, iCUE, G HUB or Adobe Creative Cloud, and ending the elevated processes those vendors run. For those, the installer adds a small Windows service, **BgToggle Helper** (`BgToggleHelper`).
@@ -47,6 +54,8 @@ The tray app always runs as you, never as administrator, so every app it starts 
 - The tray only asks it about recipe ids. It never sends paths, commands, or service or process names.
 - If a local recipe overrides a bundled one with the same id, the helper isn't used for that app.
 - It only ends processes in your own session, plus the recipe's own service processes.
+- It accepts requests only from the `BgToggle.exe` installed beside the service. Machine-wide service start/stop requests are limited to the active console session.
+- For constrained recipes, it verifies the process path or publisher before killing it.
 - Check it with `sc query BgToggleHelper`, and see its log in `C:\Program Files\BgToggle\logs`. The tray's **System** menu shows *Helper: running / not installed*.
 
 Without the helper (for example `dotnet run` from a clone), everything still works except stopping and starting services, which then fail and are logged. Those apps fall back to being killed.
@@ -81,6 +90,21 @@ dotnet build
 dotnet run
 ```
 
+## Command line
+
+While the tray app is running, the same executable can query or control it:
+
+```text
+BgToggle.exe status [--json]
+BgToggle.exe list profiles [--json]
+BgToggle.exe list apps [--json]
+BgToggle.exe apply <profile> --yes [--json]
+```
+
+Profile changes require `--yes` as explicit confirmation. Commands talk only
+to the running BgToggle instance through a same-user, executable-verified
+local pipe; they do not connect directly to the privileged helper.
+
 To build the installer locally (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```
@@ -101,10 +125,17 @@ Recipes are the most valuable thing this project can grow. If your favorite tray
 
 1. **Scheduled-task autostart.** Not all autostart entries live in Run keys; many tray apps use scheduled tasks. `Microsoft.Win32.TaskScheduler` (NuGet) handles them.
 2. **Recipe distribution.** `recipes.json` ships with each release. Long term it could update separately, like uBlock filter lists or winget manifests.
-3. **Better matching.** `ExeName` matching catches all instances by process name. If two managed apps share an exe name (rare but possible), you'd need to disambiguate by full path.
+3. **Strong identity for every recipe.** Recipes with path/publisher constraints fail closed, but legacy custom apps and recipes without identity metadata still match by process name.
+4. **End-to-end installer verification.** CI validates installer source and builds, but clean-install/upgrade behavior still needs a dedicated Windows smoke-test environment.
 
 ## Design notes
 
 - **Profile = set of app IDs that should be running.** Nothing more. The diff is computed from current OS state, not from the previously active profile, so it's robust against the user manually starting/stopping things between profile applies.
 - **We only touch apps that are explicitly in the config.** A profile switch never kills a random `chrome.exe` the user opened. This is by design — the tool is opt-in per app.
+- **Constrained recipes verify identity.** When a recipe supplies trusted paths or publishers, an unreadable or same-name executable outside that identity is ignored.
+- **Partial applies are visible.** The requested profile becomes active only after every changed app reaches its target; failures are reported without stopping the rest of the apply.
+- **Config references are validated.** Duplicate IDs and broken profile/trigger references appear as tray issues, and UI saves refuse invalid references.
+- **App identity can be captured.** The app editor can record a running process path and publisher as a user-specific identity override.
+- **Trigger profiles nest.** Starting launcher and game triggers produces a stack; the pre-trigger profile is restored only after the final trigger exits.
+- **Autostart moves are non-destructive.** Conflicting stashes and startup-folder files are preserved and reported rather than overwritten.
 - **Autostart is symmetric.** Disabling an app stashes its autostart value; enabling restores it from the stash. The stash lives in `HKCU\Software\BgToggle\Stash`. Uninstalling puts stashed entries back for the account that runs the uninstaller. On a standard (non-admin) account, use **System → Restore all autostart entries** before uninstalling. The uninstaller runs as the admin whose password you type, so it can't reach your entries.

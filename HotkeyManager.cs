@@ -77,7 +77,7 @@ public sealed class HotkeyManager : IDisposable
         _window.DestroyHandle();
     }
 
-    private static bool TryParse(string spec, out uint mods, out uint vk)
+    internal static bool TryParse(string spec, out uint mods, out uint vk)
     {
         mods = 0; vk = 0;
         if (string.IsNullOrWhiteSpace(spec)) return false;
@@ -114,6 +114,9 @@ public sealed class HotkeyManager : IDisposable
         vk = (uint)key;
         return true;
     }
+
+    internal static bool IsValidSpec(string spec) =>
+        TryParse(spec, out _, out _);
 
     private sealed class MessageWindow : NativeWindow
     {
